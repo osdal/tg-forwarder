@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import select, func, case, update
+from sqlalchemy import select, func, case, update, delete
 from sqlalchemy.orm import selectinload
 from telethon import TelegramClient
 from telethon.sessions import StringSession
@@ -534,6 +534,70 @@ async def get_partner(partner_id: int, _=Depends(get_current_admin)):
             "clicks_count": clicks,
         }
 
+@app.get("/api/partners/{partner_id}/stats")
+async def get_partner_stats(partner_id: int, _=Depends(get_current_admin)):
+    async with SessionLocal() as session:
+        p = (await session.execute(select(PartnerLanding).where(PartnerLanding.id == partner_id))).scalar_one_or_none()
+        if not p: raise HTTPException(status_code=404, detail="Не найден")
+
+        total = await session.scalar(select(func.count(PartnerClick.id)).where(PartnerClick.landing_id == partner_id)) or 0
+        unique = await session.scalar(
+            select(func.count(func.distinct(PartnerClick.ip_hash))).where(
+                PartnerClick.landing_id == partner_id, PartnerClick.ip_hash.isnot(None)
+            )
+        ) or 0
+        first_click = await session.scalar(select(func.min(PartnerClick.created_at)).where(PartnerClick.landing_id == partner_id))
+        last_click = await session.scalar(select(func.max(PartnerClick.created_at)).where(PartnerClick.landing_id == partner_id))
+
+        async def group_by(col):
+            cnt = func.count(PartnerClick.id).label("cnt")
+            rows = (await session.execute(
+                select(col, cnt).where(PartnerClick.landing_id == partner_id)
+                .group_by(col).order_by(cnt.desc())
+            )).all()
+            return [{"value": r[0] if r[0] else "(не задано)", "count": r[1]} for r in rows]
+
+        since = datetime.utcnow() - timedelta(days=30)
+        day_col = func.date(PartnerClick.created_at).label("day")
+        day_cnt = func.count(PartnerClick.id).label("cnt")
+        day_rows = (await session.execute(
+            select(day_col, day_cnt).where(PartnerClick.landing_id == partner_id, PartnerClick.created_at >= since)
+            .group_by(day_col).order_by(day_col)
+        )).all()
+
+        recent_rows = (await session.execute(
+            select(PartnerClick).where(PartnerClick.landing_id == partner_id)
+            .order_by(PartnerClick.id.desc()).limit(20)
+        )).scalars().all()
+
+        return {
+            "partner": {
+                "id": p.id,
+                "name": p.name,
+                "tracking_url": f"https://tg-forwarder.duckdns.org/r/{p.id}",
+            },
+            "total_clicks": total,
+            "unique_visitors": unique,
+            "first_click": first_click.isoformat() if first_click else None,
+            "last_click": last_click.isoformat() if last_click else None,
+            "by_source": await group_by(PartnerClick.utm_source),
+            "by_medium": await group_by(PartnerClick.utm_medium),
+            "by_campaign": await group_by(PartnerClick.utm_campaign),
+            "by_content": await group_by(PartnerClick.utm_content),
+            "by_term": await group_by(PartnerClick.utm_term),
+            "by_referrer": await group_by(PartnerClick.referrer),
+            "by_day": [{"date": r[0].isoformat() if r[0] else None, "count": r[1]} for r in day_rows],
+            "recent": [{
+                "id": c.id,
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+                "utm_source": c.utm_source,
+                "utm_medium": c.utm_medium,
+                "utm_campaign": c.utm_campaign,
+                "referrer": c.referrer,
+                "user_agent": (c.user_agent or "")[:120],
+            } for c in recent_rows],
+        }
+
 @app.patch("/api/partners/{partner_id}")
 async def update_partner(partner_id: int, data: PartnerLandingUpdate, _=Depends(get_current_admin)):
     async with SessionLocal() as session:
@@ -553,6 +617,7 @@ async def delete_partner(partner_id: int, _=Depends(get_current_admin)):
     async with SessionLocal() as session:
         p = (await session.execute(select(PartnerLanding).where(PartnerLanding.id == partner_id))).scalar_one_or_none()
         if not p: raise HTTPException(status_code=404)
+        await session.execute(delete(PartnerClick).where(PartnerClick.landing_id == partner_id))
         await session.delete(p); await session.commit()
         return {"status": "ok"}
 

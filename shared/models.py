@@ -160,7 +160,7 @@ class PartnerLanding(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
-    clicks = relationship("PartnerClick", back_populates="landing")
+    clicks = relationship("PartnerClick", back_populates="landing", cascade="all, delete-orphan", passive_deletes=True)
 
 
 class PartnerClick(Base):
