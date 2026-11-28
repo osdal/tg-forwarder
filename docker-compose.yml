@@ -209,6 +209,12 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/umami
       HASH_SALT: ${UMAMI_HASH_SALT}
+      # Глобальные CLICKHOUSE_* из .env нужны только Plausible — Umami должен писать в Postgres
+      CLICKHOUSE_URL: ""
+      CLICKHOUSE_HOST: ""
+      CLICKHOUSE_PORT: ""
+      CLICKHOUSE_USER: ""
+      CLICKHOUSE_PASSWORD: ""
     depends_on:
       db:
         condition: service_healthy
