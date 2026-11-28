@@ -62,3 +62,13 @@ Thumbs.db
 
 # ⚠️ ВАЖНО: Секретный скрипт лицензирования (НЕ ПУШИТЬ НА GITHUB!)
 scripts/generate_license.py
+
+# Устаревшие локальные копии и сгенерированные артефакты
+/main.py
+/models.py
+/add_partner_landings.py
+/data.json
+releases/*.zip
+*.old-*
+*.log
+pids/
