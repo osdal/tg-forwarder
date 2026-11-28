@@ -56,6 +56,13 @@ const Modal = ({ isOpen, onClose, title, children, maxWidth = "max-w-2xl" }) => 
   );
 };
 
+const fmtDateTime = (s) => {
+  if (!s) return '—';
+  const iso = /Z|[+-]\d\d:?\d\d$/.test(s) ? s : s + 'Z';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? s : d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
 function App() {
   const [token, setToken] = useState(localStorage.getItem('token'))
   const [password, setPassword] = useState("")
@@ -146,6 +153,10 @@ function App() {
   const [editPartnerUrl, setEditPartnerUrl] = useState("")
   const [editPartnerPostbackUrl, setEditPartnerPostbackUrl] = useState("")
   const [editPartnerSecret, setEditPartnerSecret] = useState("")
+
+  const [statsPartner, setStatsPartner] = useState(null)
+  const [partnerStats, setPartnerStats] = useState(null)
+  const [statsLoading, setStatsLoading] = useState(false)
 
   const [newLicClient, setNewLicClient] = useState("")
   const [newLicPlan, setNewLicPlan] = useState("pro")
@@ -713,6 +724,24 @@ function App() {
         showAlert(err.message, "Ошибка", "error");
       }
     });
+  }
+
+  const openPartnerStats = async (partner) => {
+    setStatsPartner(partner);
+    setPartnerStats(null);
+    setStatsLoading(true);
+    try {
+      const res = await fetchWithAuth(`/api/partners/${partner.id}/stats`);
+      if (res.ok) {
+        setPartnerStats(await res.json());
+      } else {
+        showAlert(`Ошибка: ${(await res.json()).detail}`, "Ошибка", "error");
+      }
+    } catch (err) {
+      showAlert(err.message, "Ошибка", "error");
+    } finally {
+      setStatsLoading(false);
+    }
   }
 
   const handleSetSourceTarget = async (src, targetId) => {
@@ -1315,8 +1344,14 @@ function App() {
                         <td className="p-4 text-blue-600 hover:underline">{p.url}</td>
                         <td className="p-4 text-center"><span className={`px-3 py-1 rounded-full text-xs font-bold ${p.is_active ? 'bg-green-100 text-green-800' : 'bg-gray-200 text-gray-600'}`}>{p.is_active ? 'Активен' : 'Отключен'}</span></td>
                         <td className="p-4 text-center font-bold">{p.clicks_count}</td>
-                        <td className="p-4"><code className="text-xs bg-gray-100 px-2 py-1 rounded break-all">{p.tracking_url}</code></td>
+                        <td className="p-4">
+                          <div className="flex items-center gap-2">
+                            <code className="text-xs bg-gray-100 px-2 py-1 rounded break-all">{p.tracking_url}</code>
+                            <button onClick={() => copyToClipboard(p.tracking_url)} className="shrink-0 text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 px-2 py-1 rounded font-bold transition" title="Скопировать ссылку">Копировать</button>
+                          </div>
+                        </td>
                         <td className="p-4 text-right flex justify-end gap-2">
+                          <button onClick={() => openPartnerStats(p)} className="text-purple-600 hover:underline text-sm">Статистика</button>
                           <button onClick={() => handleEditPartner(p)} className="text-blue-600 hover:underline text-sm">Редактировать</button>
                           <button onClick={() => handleTogglePartner(p)} className={`text-sm ${p.is_active ? 'text-gray-600' : 'text-green-600'} hover:underline`}>{p.is_active ? 'Отключить' : 'Включить'}</button>
                           <button onClick={() => handleDeletePartner(p.id)} className="text-red-600 hover:underline text-sm">Удалить</button>
@@ -1330,6 +1365,132 @@ function App() {
           </div>
         </div>
       )}
+
+      {/* МОДАЛКА РЕДАКТИРОВАНИЯ ПАРТНЁРА */}
+      <Modal isOpen={!!editingPartner} onClose={() => setEditingPartner(null)} title="Редактировать партнёрский лендинг">
+        <div className="space-y-4">
+          <div>
+            <label className="block text-sm font-bold text-gray-700 mb-1">Название</label>
+            <input type="text" className="w-full p-3 border rounded-lg" placeholder="Например: Partner Landing 1"
+              value={editPartnerName || ''} onChange={e => setEditPartnerName(e.target.value)} />
+          </div>
+          <div>
+            <label className="block text-sm font-bold text-gray-700 mb-1">URL лендинга</label>
+            <input type="text" className="w-full p-3 border rounded-lg" placeholder="https://partner.example.com/landing"
+              value={editPartnerUrl || ''} onChange={e => setEditPartnerUrl(e.target.value)} />
+          </div>
+          <div>
+            <label className="block text-sm font-bold text-gray-700 mb-1">Postback URL (опционально)</label>
+            <input type="text" className="w-full p-3 border rounded-lg" placeholder="https://partner.com/postback"
+              value={editPartnerPostbackUrl || ''} onChange={e => setEditPartnerPostbackUrl(e.target.value)} />
+          </div>
+          <div>
+            <label className="block text-sm font-bold text-gray-700 mb-1">Секрет для постбэка (опционально)</label>
+            <input type="text" className="w-full p-3 border rounded-lg" placeholder="secret_key"
+              value={editPartnerSecret || ''} onChange={e => setEditPartnerSecret(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button onClick={() => setEditingPartner(null)} className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-bold transition">Отмена</button>
+            <button onClick={savePartner} className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-bold transition">Сохранить</button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* МОДАЛКА СТАТИСТИКИ ПАРТНЁРА */}
+      <Modal isOpen={!!statsPartner} onClose={() => { setStatsPartner(null); setPartnerStats(null); }} title={`Статистика: ${statsPartner?.name || ''}`} maxWidth="max-w-4xl">
+        {statsLoading || !partnerStats ? (
+          <p className="text-center text-gray-500 py-10">{statsLoading ? 'Загрузка...' : 'Нет данных'}</p>
+        ) : (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {[
+                ['Всего кликов', partnerStats.total_clicks],
+                ['Уникальных', partnerStats.unique_visitors],
+                ['Первый клик', fmtDateTime(partnerStats.first_click)],
+                ['Последний клик', fmtDateTime(partnerStats.last_click)],
+              ].map(([label, val]) => (
+                <div key={label} className="bg-gray-50 border rounded-xl p-3">
+                  <div className="text-xs text-gray-500 font-bold uppercase">{label}</div>
+                  <div className="text-lg font-bold text-gray-900 mt-1 break-words">{val}</div>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <h4 className="text-sm font-bold text-gray-700 mb-2">Трекинг-ссылка</h4>
+              <div className="flex items-center gap-2">
+                <code className="text-xs bg-gray-100 px-2 py-1.5 rounded break-all flex-grow">{partnerStats.partner.tracking_url}</code>
+                <button onClick={() => copyToClipboard(partnerStats.partner.tracking_url)} className="shrink-0 text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded font-bold transition">Копировать</button>
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-4">
+              {[
+                ['По utm_source', partnerStats.by_source],
+                ['По utm_campaign', partnerStats.by_campaign],
+                ['По utm_medium', partnerStats.by_medium],
+                ['По рефереру', partnerStats.by_referrer],
+              ].map(([title, rows]) => (
+                <div key={title} className="border rounded-lg overflow-hidden">
+                  <div className="bg-gray-50 px-3 py-2 text-sm font-bold text-gray-700">{title}</div>
+                  <div className="divide-y">
+                    {(!rows || rows.length === 0) ? (
+                      <div className="px-3 py-3 text-sm text-gray-400">Нет данных</div>
+                    ) : rows.slice(0, 10).map((r, i) => (
+                      <div key={i} className="flex justify-between gap-2 px-3 py-2 text-sm">
+                        <span className="truncate" title={r.value}>{r.value}</span>
+                        <span className="font-bold shrink-0">{r.count}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <h4 className="text-sm font-bold text-gray-700 mb-2">Клики по дням (30 дней)</h4>
+              {partnerStats.by_day.length === 0 ? (
+                <p className="text-sm text-gray-400">Нет данных за 30 дней</p>
+              ) : (
+                <div className="space-y-1">
+                  {partnerStats.by_day.map(d => (
+                    <div key={d.date} className="flex items-center gap-2 text-xs">
+                      <span className="w-16 text-gray-500 shrink-0">{d.date?.slice(5)}</span>
+                      <div className="flex-grow bg-gray-100 rounded h-4 overflow-hidden">
+                        <div className="bg-purple-500 h-full" style={{ width: `${Math.round(d.count * 100 / Math.max(1, ...partnerStats.by_day.map(x => x.count)))}%` }}></div>
+                      </div>
+                      <span className="w-8 text-right font-bold">{d.count}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h4 className="text-sm font-bold text-gray-700 mb-2">Последние клики</h4>
+              {partnerStats.recent.length === 0 ? (
+                <p className="text-sm text-gray-400">Кликов пока нет</p>
+              ) : (
+                <div className="overflow-x-auto border rounded-lg">
+                  <table className="w-full text-left text-sm">
+                    <thead><tr className="bg-gray-100 text-gray-600 text-xs uppercase"><th className="p-2">Дата</th><th className="p-2">Источник</th><th className="p-2">Кампания</th><th className="p-2">Реферер</th></tr></thead>
+                    <tbody>
+                      {partnerStats.recent.map(c => (
+                        <tr key={c.id} className="border-b last:border-0">
+                          <td className="p-2 whitespace-nowrap">{fmtDateTime(c.created_at)}</td>
+                          <td className="p-2">{c.utm_source || '—'}</td>
+                          <td className="p-2">{c.utm_campaign || '—'}</td>
+                          <td className="p-2 max-w-[240px] truncate" title={c.referrer || ''}>{c.referrer || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* МОДАЛКА РЕДАКТОРА ПОСТА */}
       <Modal isOpen={!!editingPost} onClose={closeEditor} title={`Пост #${editingPost?.id}`} maxWidth="max-w-3xl">
