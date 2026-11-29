@@ -97,6 +97,9 @@ class Settings(BaseSettings):
 
     jwt_secret: str = "change_me_to_long_random_string"
     web_public_url: str = "http://localhost:8000"
+    # Публичный адрес инстанса для внешних ссылок (например https://panel.example.com).
+    # Если пусто — определяется из заголовков запроса (Host / X-Forwarded-*).
+    public_base_url: str = ""
 
     gemini_api_key: str | None = None
 

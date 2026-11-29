@@ -493,8 +493,43 @@ class PartnerLandingUpdate(BaseModel):
     secret: str | None = None
     is_active: bool | None = None
 
+
+def _public_base_url(request: Request) -> str:
+    """Публичный базовый URL инстанса (учитывает reverse proxy)."""
+    if settings.public_base_url:
+        return settings.public_base_url.rstrip("/")
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}".rstrip("/")
+
+
+def _tracking_url(request: Request, partner_id: int) -> str:
+    """Ссылка вида https://<домен-инстанса>/r/<id>."""
+    return f"{_public_base_url(request)}/r/{partner_id}"
+
+
+def _client_ip(request: Request) -> str:
+    """IP клиента с учётом reverse proxy (Caddy/nginx)."""
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    real_ip = request.headers.get("x-real-ip")
+    if real_ip:
+        return real_ip.strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _validate_landing_url(url: str) -> str:
+    url = (url or "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="URL лендинга должен начинаться с http:// или https://")
+    return url
+
+
 @app.get("/api/partners")
-async def list_partners(_=Depends(get_current_admin)):
+async def list_partners(request: Request, _=Depends(get_current_admin)):
     async with SessionLocal() as session:
         rows = (await session.execute(select(PartnerLanding).order_by(PartnerLanding.id))).scalars().all()
         return [{
@@ -504,20 +539,20 @@ async def list_partners(_=Depends(get_current_admin)):
             "postback_url": p.postback_url,
             "secret": p.secret,
             "is_active": p.is_active,
-            "tracking_url": f"https://tg-forwarder.duckdns.org/r/{p.id}",
+            "tracking_url": _tracking_url(request, p.id),
             "created_at": p.created_at.isoformat() if p.created_at else None,
             "clicks_count": await session.scalar(select(func.count(PartnerClick.id)).where(PartnerClick.landing_id == p.id)),
         } for p in rows]
 
 @app.post("/api/partners")
-async def create_partner(data: PartnerLandingCreate, _=Depends(get_current_admin)):
+async def create_partner(data: PartnerLandingCreate, request: Request, _=Depends(get_current_admin)):
     async with SessionLocal() as session:
-        p = PartnerLanding(name=data.name, url=data.url, postback_url=data.postback_url, secret=data.secret)
+        p = PartnerLanding(name=data.name, url=_validate_landing_url(data.url), postback_url=data.postback_url, secret=data.secret)
         session.add(p); await session.commit()
-        return {"status": "ok", "id": p.id, "tracking_url": f"https://tg-forwarder.duckdns.org/r/{p.id}"}
+        return {"status": "ok", "id": p.id, "tracking_url": _tracking_url(request, p.id)}
 
 @app.get("/api/partners/{partner_id}")
-async def get_partner(partner_id: int, _=Depends(get_current_admin)):
+async def get_partner(partner_id: int, request: Request, _=Depends(get_current_admin)):
     async with SessionLocal() as session:
         p = (await session.execute(select(PartnerLanding).where(PartnerLanding.id == partner_id))).scalar_one_or_none()
         if not p: raise HTTPException(status_code=404, detail="Не найден")
@@ -529,13 +564,13 @@ async def get_partner(partner_id: int, _=Depends(get_current_admin)):
             "postback_url": p.postback_url,
             "secret": p.secret,
             "is_active": p.is_active,
-            "tracking_url": f"https://tg-forwarder.duckdns.org/r/{p.id}",
+            "tracking_url": _tracking_url(request, p.id),
             "created_at": p.created_at.isoformat() if p.created_at else None,
             "clicks_count": clicks,
         }
 
 @app.get("/api/partners/{partner_id}/stats")
-async def get_partner_stats(partner_id: int, _=Depends(get_current_admin)):
+async def get_partner_stats(partner_id: int, request: Request, _=Depends(get_current_admin)):
     async with SessionLocal() as session:
         p = (await session.execute(select(PartnerLanding).where(PartnerLanding.id == partner_id))).scalar_one_or_none()
         if not p: raise HTTPException(status_code=404, detail="Не найден")
@@ -574,7 +609,7 @@ async def get_partner_stats(partner_id: int, _=Depends(get_current_admin)):
             "partner": {
                 "id": p.id,
                 "name": p.name,
-                "tracking_url": f"https://tg-forwarder.duckdns.org/r/{p.id}",
+                "tracking_url": _tracking_url(request, p.id),
             },
             "total_clicks": total,
             "unique_visitors": unique,
@@ -604,7 +639,7 @@ async def update_partner(partner_id: int, data: PartnerLandingUpdate, _=Depends(
         p = (await session.execute(select(PartnerLanding).where(PartnerLanding.id == partner_id))).scalar_one_or_none()
         if not p: raise HTTPException(status_code=404, detail="Не найден")
         if data.name is not None: p.name = data.name
-        if data.url is not None: p.url = data.url
+        if data.url is not None: p.url = _validate_landing_url(data.url)
         if data.postback_url is not None: p.postback_url = data.postback_url
         if data.secret is not None: p.secret = data.secret
         if data.is_active is not None: p.is_active = data.is_active
@@ -629,8 +664,9 @@ async def track_click(partner_id: int, request: Request):
         if not p or not p.is_active:
             raise HTTPException(status_code=404, detail="Лендинг не найден или неактивен")
         
-        # Хеш IP для приватности
-        client_ip = request.client.host if request.client else "unknown"
+        # IP клиента с учётом X-Forwarded-For от Caddy/nginx.
+        # Сам IP не сохраняется — только хеш, первые 16 символов SHA256.
+        client_ip = _client_ip(request)
         ip_hash = hashlib.sha256(client_ip.encode()).hexdigest()[:16]
         
         # UTM параметры
