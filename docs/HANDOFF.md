@@ -5,6 +5,9 @@
 >
 > ⚠️ Секреты здесь НЕ хранятся. JWT_SECRET, пароли и приватные ключи лежат только
 > в `.env` на сервере (`~/tg-forwarder/.env`).
+>
+> Обновляй этот файл после каждой значимой вехи — он единственный источник правды
+> для нового чата.
 
 ## Что за проект
 
@@ -16,7 +19,8 @@ TG Forwarder — self-hosted сервис: собирает посты из Tele
 - Коллектор (Telethon), Postgres, Redis, MinIO
 - Лендинг на GitHub Pages (`osdal.github.io/tg-forwarder`), автодеплой через Actions
   при изменениях в `landing/**`
-- Self-hosted Umami на `plausibl.duckdns.org` (порт 3003)
+- Self-hosted Umami на `plausibl.duckdns.org` (порт 3003), хранит данные в Postgres
+  (БД `umami`), ClickHouse отключён
 
 Живой сервер: `https://tg-forwarder.duckdns.org` (веб-панель, порт 8080 → Caddy).
 
@@ -30,6 +34,8 @@ TG Forwarder — self-hosted сервис: собирает посты из Tele
   `https://api.github.com/repos/osdal/tg-forwarder/actions/runs?per_page=5`
 - Push с сервера НЕ работает (нет credentials). Схема: правим локально →
   `git push origin main`; либо `git bundle` с сервера → `git fetch` локально → push
+- Если push отклонён (`fetch first`) — на remote есть работа из другой сессии
+  (телефон/сервер). Делать `git pull --rebase origin main`, потом push
 - GitHub отвечает «Changes must be made through a pull request», но push проходит —
   это нормально, не ошибка
 
@@ -46,11 +52,14 @@ TG Forwarder — self-hosted сервис: собирает посты из Tele
   файл + `scp` + `docker cp` + запуск внутри контейнера. Не пиши длинные inline
   `python -c "..."` через ssh — не сработает
 - Файлы после `scp` с сервера имеют CRLF → обязательно `sed -i 's/\r$//'`
+  (иначе ломается JSON и Python-код)
 - `/tmp` хоста НЕ виден внутри контейнера → нужен `docker cp`
 - Если контейнер пересобирается не из свежего образа, правки кода не попадают внутрь.
   Проверка: `docker exec tgf-fastapi grep -n 'partner' /app/web/backend/app/main.py`
 - `docker compose` из любой папки кроме `~/tg-forwarder` падает с
   `service "api-live" has neither an image...`
+- После `docker compose up -d --build` иногда остаётся конфликт имён контейнеров —
+  помогает `docker rm -f tgf-migrate` и повторный `up -d --build`
 - `latest.zip` (`landing/latest.zip`) пересобирать через `bash make_release.sh` после
   изменений кода, сверять SHA256 с live-копией
 - Headless Chrome отменяет скачивание ZIP — артефакт харнесса, не баг
@@ -68,74 +77,93 @@ TG Forwarder — self-hosted сервис: собирает посты из Tele
 - Pro Lifetime $299 (первые 10)
 - 14 дней Pro бесплатно
 
-## Что уже сделано (закоммичено и запушено)
+## Что уже сделано
 
-- Мульти-целевые каналы: `Source.target_channel_id`, `/api/targets` CRUD,
-  `/api/sources/{id}/target`, вкладка «Целевые каналы», лимиты по тарифам
-  (коммит `928bf66`)
+### Мульти-целевые каналы
+`Source.target_channel_id`, `/api/targets` CRUD, `/api/sources/{id}/target`,
+вкладка «Целевые каналы», лимиты по тарифам (коммит `928bf66`).
+
+### Аналитика
 - Замена Яндекс.Метрики на универсальный `initAnalytics`
   (plausible / matomo / ga / umami / custom)
-- Umami self-hosted: сервис в `docker-compose.yml`, БД `umami`,
-  Caddy `plausibl.duckdns.org → localhost:3003`,
+- Umami self-hosted: сервис в `docker-compose.yml`, БД `umami` в существующем
+  Postgres, Caddy `plausibl.duckdns.org → localhost:3003`,
   Website ID `1a128210-ce98-4590-a1f0-1581d1a81914`
+- `fix(umami)`: отключены унаследованные ClickHouse-переменные, события пишутся
+  в Postgres — проблема с отсутствующей таблицей `website_event_stats_hourly` снята
+  (коммит `fba6d72`), таблица `website_event` существует, событий 0
 - Вкладка «Аналитика» для платных тарифов: `AppSettings.umami_website_id` /
   `umami_url`, миграция `9e2a1b3c4d5f`, API `GET/POST /api/analytics/umami`
-- **Партнёрские/реферальные ссылки (главное, коммит `a36fc2b`):**
-  - Модели `PartnerLanding`, `PartnerClick` в `shared/models.py`
-  - Миграция `alembic/versions/add_partner_landings.py`, revision `a1b2c3d4e5f6`
-    (застамплена вручную, таблицы созданы через psql)
-  - API: `GET/POST /api/partners`, `GET/PATCH/DELETE /api/partners/{id}`
-  - Публичный редирект `GET /r/{partner_id}` с трекингом:
-    UTM (source / medium / campaign / content / term), хеш IP, user_agent,
+- На лендинге Umami отключён (`analytics.provider = ""`) — статистика самого
+  лендинга не нужна
+
+### Партнёрские / реферальные ссылки
+- Модели `PartnerLanding`, `PartnerClick` в `shared/models.py`
+- Миграция `alembic/versions/add_partner_landings.py`, revision `a1b2c3d4e5f6`
+  (застамплена вручную, таблицы создавались через psql)
+- API:
+  - `GET/POST /api/partners`
+  - `GET/PATCH/DELETE /api/partners/{id}`
+  - `GET /api/partners/{id}/stats` — агрегация кликов и UTM (коммит `f84961a`)
+  - публичный `GET /r/{partner_id}` — 302 + трекинг: UTM
+    (source / medium / campaign / content / term), хеш IP, user_agent,
     referrer, постбэк
-  - Caddy: добавлен `reverse_proxy /r/* localhost:8000` в `tg-forwarder.duckdns.org`
-  - Frontend: вкладка «Партнёрские ссылки» (видна при `analyticsEnabled`),
-    CRUD, счётчик кликов, tracking URL
-  - Проверено вживую: `POST /api/partners` → id 1, `/r/1` → 302 +
-    `location: https://example.com/landing`, клики и UTM пишутся в `partner_clicks`
-- Лендинг: тарифы содержат «Реферальные ссылки / Трекинг кликов» вместо
-  «Аналитика сайта (Umami)», 3 новых FAQ про рефералки, `analytics.provider = ""`
-  (Umami на лендинге отключён). Коммит `fbb3156`, деплой run 32 success
-- `docker-compose.yml`: FastAPI проброшен на `127.0.0.1:8000` (коммит `c283585`)
+- Удаление партнёра каскадно чистит клики
+- Caddy: `reverse_proxy /r/* localhost:8000` в `tg-forwarder.duckdns.org`
+- Frontend: вкладка «Партнёрские ссылки» (видна при `analyticsEnabled`):
+  CRUD, модалка редактирования, кнопка копирования tracking URL,
+  счётчик кликов, блок UTM-статистики (коммит `f2d11a0`)
+- Проверено вживую: `/r/1` → 302 + `location`, клики и UTM писались в
+  `partner_clicks`. Тестовый партнёр и клики удалены, сейчас таблицы пустые
 
-## Текущее состояние сервера
+### Инфраструктура и релизы
+- `docker-compose.yml`: FastAPI проброшен на `127.0.0.1:8000` (`c283585`)
+- `.dockerignore` — меньше контекст сборки (`f84961a`)
+- `landing/latest.zip` пересобран с партнёрской аналитикой и фиксом Umami (`8a60788`)
+- Changelog на лендинге обновлён (`291ca48`)
+- CI Pages: выданы права `actions: read`, закреплено имя артефакта (`47543e2`)
+- `.gitignore`: legacy-копии, `releases/*.zip`, `*.log`, `pids/` (`df0e0ee`)
 
-- `tgf-fastapi` healthy, `tgf-frontend` up, `tgf-bot` up, `tgf-db` healthy
-- Тестовый партнёр id=1 («Test Partner» → example.com) с ~8 кликами —
-  его нужно удалить перед продом
-- В БД head alembic = `a1b2c3d4e5f6`
+## Текущее состояние
+
+- Сервер на коммите `df0e0ee` (мой док-коммит `e9af6f5` — только docs, сервер
+  можно не обновлять)
+- Контейнеры: `tgf-fastapi` healthy, `tgf-frontend` up, `tgf-bot` up,
+  `tgf-db` healthy, `tgf-umami` healthy
+- `tgf-plausible` — **unhealthy** (старый Plausible, заменён на Umami)
+- БД: `partner_landings` пусто, `partner_clicks` 0 строк
+- Alembic head = `a1b2c3d4e5f6`
+- Лендинг: тарифы с «Реферальные ссылки / Трекинг кликов», 3 FAQ про рефералки
 
 ## Что осталось сделать
 
-1. **Удалить тестового партнёра** id=1 и тестовые клики
-2. **Frontend-доработки вкладки «Партнёрские ссылки»:**
-   - модалка редактирования партнёра (`editingPartner` / `savePartner` уже написаны
-     в `App.jsx`, но UI-модалки может не быть — проверить)
-   - кнопка «Копировать» рядом с tracking URL (сейчас просто `<code>`)
-   - блок UTM-статистики по кликам (агрегация по `utm_source` / `utm_campaign`) —
-     эндпоинт пока не сделан, нужен `GET /api/partners/{id}/stats`
-   - после правок: `scp` → `sed -i 's/\r$//'` → `docker compose up -d --build frontend`
-     → проверить, что код реально в контейнере
-3. **Umami** — решить: либо починить схему ClickHouse (нет таблицы
-   `website_event_stats_hourly`, дашборды падают, сбор через `/api/send` работает),
-   либо оставить Umami только как источник для партнёрской аналитики
-4. **Пересобрать `latest.zip`** (`bash make_release.sh`) и закоммитить `landing/latest.zip`
-5. **Почистить локальный репо:** в `C:\DATA\bots\tg-forwarder` валяется мусор
-   (`check_routes.py`, `check_routes2.py`, `create_partner_test.py`, `*.log`, `pids/`,
-   `gen_hash.py`, `gen_token.py` и т.д.) — добавить в `.gitignore` или удалить
-6. **Юридические страницы** (оферта / политика / возвраты) — ждём от пользователя
+1. **Убрать мёртвую инфраструктуру:** `tgf-plausible`, `tgf-plausible-db`,
+   `tgf-clickhouse` (Umami перешёл на Postgres), возможно `tgf-minio` —
+   проверить, что не используется, и вычистить из `docker-compose.yml`
+2. **Починить `.gitignore`** — русские комментарии и часть паттернов
+   побиты кодировкой (cp1251/utf8), читается как кракозябры
+3. **Юридические страницы** (оферта / политика / возвраты) — ждём от пользователя
    реквизиты ФОП/ИП
-7. Известные мелочи: `alembic check` даёт ложные `remove_table`; посты 19/20
-   в статусе `new`; stale-license race после `viewAs`
+4. **Проверка с телефона** — реальный сценарий: вход в панель, создание
+   партнёрской ссылки, переход по ней, появление клика в статистике
+5. **Закоммитить скриншоты** `docs/screenshots/demo-*.png` (7 файлов, сейчас
+   untracked) или удалить
+6. Известные мелочи:
+   - `alembic check` даёт ложные `remove_table`
+   - посты 19/20 висят в статусе `new`
+   - stale-license race после переключения `viewAs`
+7. **Публичный платёж** — отложен, сейчас автовыдача лицензий «для друзей»
 
 ## Известные значения
 
 - `ADMIN_TELEGRAM_ID=313356208`
-- `JWT_SECRET`, `LICENSE_PRIVATE_KEY`, `UMAMI_*`, `CLICKHOUSE_*` — только в `.env`
-  сервера. JWT для API генерируется скриптом `gen_token.py`
+- `JWT_SECRET`, `LICENSE_PRIVATE_KEY`, `UMAMI_*` — только в `.env` сервера.
+  JWT для API генерируется скриптом `gen_token.py`
 - Umami: админ-логин в `.env` / менеджере паролей (не в репозитории)
+- Website ID Umami: `1a128210-ce98-4590-a1f0-1581d1a81914`
 
 ## С чего начать
 
 Скажи мне текущий статус и спроси, что делаем дальше. Не начинай с пересборки
-контейнеров — сначала проверь `docker compose ps` и `git log --oneline -3` на сервере.
+контейнеров — сначала проверь `docker compose ps` и `git log --oneline -3` на сервере,
+а также `git fetch origin && git status` локально (могли быть коммиты из другой сессии).
