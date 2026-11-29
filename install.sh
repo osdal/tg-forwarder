@@ -22,6 +22,7 @@ read -p "API_ID (из my.telegram.org): " API_ID
 read -p "API_HASH (из my.telegram.org): " API_HASH
 read -p "BOT_TOKEN (от @BotFather): " BOT_TOKEN
 read -p "ADMIN_TELEGRAM_ID (узнать у @userinfobot): " ADMIN_ID
+read -p "BOT_USERNAME (имя вашего бота без @, например my_forwarder_bot): " BOT_USERNAME
 read -p "LICENSE_KEY (лицензионный ключ от разработчика): " LICENSE_KEY
 
 if [ -z "$LICENSE_KEY" ]; then
@@ -32,6 +33,7 @@ fi
 POSTGRES_PASS=$(openssl rand -hex 16)
 JWT_SECRET=$(openssl rand -hex 32)
 MINIO_PASS=$(openssl rand -hex 16)
+UMAMI_SALT=$(openssl rand -hex 32)
 
 echo -e "\n\033[0;36mСоздаем файл конфигурации .env...\033[0m"
 cat > .env <<EOL
@@ -57,10 +59,13 @@ MINIO_PUBLIC_URL=http://localhost:9000
 
 # ============ Web ============
 JWT_SECRET=${JWT_SECRET}
-WEB_PUBLIC_URL=http://localhost:8000
-BOT_USERNAME=tel_forw_bot
+BOT_USERNAME=${BOT_USERNAME}
+
+# ============ Analytics (Umami, self-hosted) ============
+UMAMI_HASH_SALT=${UMAMI_SALT}
 
 # ============ AI ============
+# Ключ Google Gemini (необязательно, можно добавить позже в .env)
 GEMINI_API_KEY=
 
 # ============ License ============
@@ -75,10 +80,23 @@ docker compose up -d --build
 echo -e "\n\033[0;36m=============================================\033[0m"
 echo -e "\033[0;32m✅ УСТАНОВКА ЗАВЕРШЕНА!\033[0m"
 echo -e "\033[0;36m=============================================\033[0m"
-echo -e "\nВаш пароль для входа в веб-панель (JWT_SECRET):"
+SERVER_IP=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)
+if [ -z "$SERVER_IP" ]; then
+    SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+fi
+if [ -z "$SERVER_IP" ]; then
+    SERVER_IP="<IP-вашего-сервера>"
+fi
+
+echo -e "\n🌐 Откройте веб-панель в браузере:"
+echo -e "\033[0;36mhttp://${SERVER_IP}:8080\033[0m"
+echo -e "\nПароль для входа (сохраните его!):"
 echo -e "\033[0;35m${JWT_SECRET}\033[0m"
+echo -e "\n⚠️  Порт 8080 работает по HTTP без шифрования."
+echo -e "    Для HTTPS на своём домене:"
+echo -e "    1) добавьте в .env строку  DOMAIN=ваш-домен.com"
+echo -e "    2) docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d"
 echo -e "\nПоследний шаг: авторизуйте аккаунт-сборщик."
 echo -e "Выполните:"
 echo -e "\033[0;37mdocker compose run --rm collector python -m scripts.generate_session\033[0m"
 echo -e "\nСкопируйте полученную строку COLLECTOR_SESSION в файл .env и перезапустите: docker compose up -d collector"
-echo -e "\nОткройте: http://localhost:8000"

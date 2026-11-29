@@ -1,0 +1,18 @@
+# Пример конфигурации Caddy для TG Forwarder (HTTPS на своём домене).
+#
+# Как использовать:
+#   1. Укажите свой домен в .env:  DOMAIN=panel.example.com
+#      A-запись домена должна указывать на IP этого сервера,
+#      порты 80 и 443 должны быть открыты.
+#   2. Запустите:
+#      docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d
+#
+# Caddy сам получит и будет продлевать сертификат Let's Encrypt.
+# Панель будет доступна по адресу https://ваш-домен
+
+{$DOMAIN} {
+    encode gzip
+
+    # Панель + прокси /api/ и /media/ внутрь контейнера frontend (nginx)
+    reverse_proxy frontend:80
+}

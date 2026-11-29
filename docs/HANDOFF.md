@@ -118,6 +118,15 @@ TG Forwarder — self-hosted сервис: собирает посты из Tele
 
 ### Инфраструктура и релизы
 - `docker-compose.yml`: FastAPI проброшен на `127.0.0.1:8000` (`c283585`)
+- Клиентская установка приведена в рабочее состояние:
+  - из `docker-compose.yml` убраны мёртвые `plausible`, `plausible-db`, `clickhouse`
+    (из-за отсутствия `.env.plausible` в архиве `docker compose up` у клиента падал)
+  - `scripts/db-init/01-create-umami-db.sql` — автосоздание БД `umami` на чистой установке
+  - `install.sh` / `install.ps1`: правильный адрес панели `http://<IP>:8080`,
+    `BOT_USERNAME` спрашивается у клиента (раньше был захардкожен `tel_forw_bot`),
+    добавлен `UMAMI_HASH_SALT`, убран мёртвый `WEB_PUBLIC_URL`
+  - `Caddyfile.example` + `docker-compose.caddy.yml` — HTTPS на своём домене одной командой
+  - `make_release.sh` больше не кладёт в архив личный `Caddyfile` с доменами разработчика
 - `.dockerignore` — меньше контекст сборки (`f84961a`)
 - `landing/latest.zip` пересобран с партнёрской аналитикой и фиксом Umami (`8a60788`)
 - Changelog на лендинге обновлён (`291ca48`)

@@ -1,0 +1,32 @@
+# Необязательный HTTPS-прокси (Caddy) поверх основного docker-compose.yml.
+#
+# Запуск с доменом из .env:
+#   docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d
+#
+# Запуск с доменом из командной строки:
+#   DOMAIN=panel.example.com docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d
+#
+# После запуска панель доступна по адресу https://<ваш-домен>
+# Caddy автоматически получит сертификат Let's Encrypt.
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: tgf-caddy
+    restart: unless-stopped
+    depends_on:
+      - frontend
+    environment:
+      DOMAIN: ${DOMAIN:?Укажите DOMAIN в .env или в командной строке, например DOMAIN=panel.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
