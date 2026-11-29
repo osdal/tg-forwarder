@@ -434,7 +434,19 @@ function App() {
     });
   }
   
-  const handleAction = async (postId, action) => { try { const method = action === 'purge' ? 'DELETE' : 'POST'; if ((await fetchWithAuth(`/api/posts/${postId}/${action}`, { method })).ok) fetchData() } catch (err) { showAlert("Ошибка", "Ошибка", "error") } }
+  const handleAction = async (postId, action) => {
+    try {
+      const method = action === 'purge' ? 'DELETE' : 'POST';
+      const res = await fetchWithAuth(`/api/posts/${postId}/${action}`, { method });
+      if (res.ok) { fetchData(); return; }
+      let detail = `Ошибка: ${res.status}`;
+      try {
+        const data = await res.json();
+        if (data?.detail) detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+      } catch {}
+      showAlert(detail, "Ошибка", "error");
+    } catch (err) { showAlert(err.message || "Ошибка сети", "Ошибка", "error"); }
+  }
   
   const handleEmptyTrash = async () => { 
     showConfirm("Удалить ВСЕ посты из корзины?", async () => {

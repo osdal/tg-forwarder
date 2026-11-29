@@ -1,6 +1,9 @@
 """Общая логика публикации постов в целевой канал."""
 
 import logging
+import re
+from html import escape as html_escape
+from html.parser import HTMLParser
 from datetime import datetime, timezone
 
 from aiogram import Bot
@@ -25,6 +28,79 @@ bot = Bot(
     token=settings.bot_token,
     default=DefaultBotProperties(parse_mode=ParseMode.HTML),
 )
+
+# Теги, которые понимает Telegram parse_mode=HTML.
+_TG_ALLOWED = {"b", "strong", "i", "em", "u", "ins", "s", "strike", "del",
+               "code", "pre", "a", "tg-emoji", "blockquote", "spoiler"}
+# Блочные теги редактора (Tiptap) и ИИ — заменяем переводами строк.
+_TG_BLOCK = {"p", "div", "section", "article", "ul", "ol", "li",
+             "h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+class _TelegramHtmlParser(HTMLParser):
+    """Пересобирает HTML в подмножество, поддерживаемое Telegram."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag == "br":
+            self.parts.append("\n")
+        elif tag in _TG_BLOCK:
+            self.parts.append("\n")
+        elif tag in _TG_ALLOWED:
+            attrs_dict = dict(attrs)
+            if tag == "a" and attrs_dict.get("href"):
+                href = html_escape(str(attrs_dict["href"]), quote=True)
+                self.parts.append(f'<a href="{href}">')
+            elif tag == "tg-emoji" and attrs_dict.get("emoji-id"):
+                self.parts.append(f'<tg-emoji emoji-id="{html_escape(str(attrs_dict["emoji-id"]), quote=True)}">')
+            else:
+                self.parts.append(f"<{tag}>")
+        # Неподдерживаемые теги просто отбрасываем, текст внутри сохраняется.
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in _TG_BLOCK:
+            self.parts.append("\n")
+        elif tag in _TG_ALLOWED:
+            self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        self.parts.append(data.replace("<", "&lt;").replace(">", "&gt;"))
+
+    def handle_entityref(self, name):
+        self.parts.append(f"&{name};")
+
+    def handle_charref(self, name):
+        self.parts.append(f"&#{name};")
+
+
+def to_telegram_html(text: str) -> str:
+    """
+    Приводит HTML из редактора / ответа ИИ к виду, который примет Telegram.
+
+    Tiptap отдаёт абзацы как <p>, а Gemini часто «сохраняет форматирование»
+    и тоже оборачивает текст в <p> — Telegram такой тег не понимает и
+    публикация падает с «can't parse entities: Unsupported start tag "p"».
+    """
+    if not text:
+        return ""
+    # HTMLParser с convert_charrefs=False теряет «голые» амперсанды
+    # (например AT&T). Экранируем их до парсинга, но не трогаем готовые entity.
+    text = re.sub(r"&(?!(?:#\d+|#x[0-9a-fA-F]+|amp|lt|gt|quot|apos|nbsp);)", "&amp;", text)
+    parser = _TelegramHtmlParser()
+    try:
+        parser.feed(text)
+        parser.close()
+        result = "".join(parser.parts)
+    except Exception:
+        # На крайний случай — полностью plaintext.
+        result = re.sub(r"<[^>]*>", "", text)
+    return re.sub(r"\n{3,}", "\n\n", result).strip()
+
 
 def split_text_into_chunks(text: str, limit: int) -> list[str]:
     """Разбивает текст на части, не превышающие лимит."""
@@ -202,6 +278,9 @@ async def publish_post_to_channel(post_id: int, target_id: int | None = None) ->
         if base_text: parts.append(base_text)
         if append_texts: parts.append("\n\n".join(append_texts))
         final_text = "\n\n".join(parts)
+        # Редактор и ИИ выдают HTML с <p>/<div> — Telegram понимает только
+        # ограниченное подмножество тегов. Нормализуем перед отправкой.
+        final_text = to_telegram_html(final_text)
 
         caption_text = final_text
         remaining_text = ""
