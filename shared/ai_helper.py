@@ -1,6 +1,10 @@
 """Модуль для работы с ИИ (Google Gemini + бесплатная генерация картинок)."""
 import base64
+import json
+import re
 import urllib.parse
+from html.parser import HTMLParser
+
 import httpx
 from google import genai
 from shared.config import get_settings
@@ -21,6 +25,93 @@ def translate_text(text: str, api_key: str = None) -> str:
     )
     response = client.models.generate_content(model='gemini-2.5-flash', contents=prompt)
     return response.text.strip()
+
+
+def translate_segments(texts: list[str], api_key: str = None) -> list[str]:
+    """Переводит несколько фрагментов одним запросом, сохраняя порядок."""
+    texts = list(texts)
+    if not texts:
+        return []
+    if len(texts) == 1:
+        return [translate_text(texts[0], api_key)]
+
+    client = get_gemini_client(api_key)
+    prompt = (
+        "Переведи каждый элемент массива на русский язык. "
+        "Сохрани эмодзи, ссылки и специальные символы без изменений. "
+        "Верни ТОЛЬКО JSON-массив строк той же длины и в том же порядке. "
+        "Никаких пояснений и обёрток вокруг массива.\n\n"
+        + json.dumps(texts, ensure_ascii=False)
+    )
+    try:
+        response = client.models.generate_content(model='gemini-2.5-flash', contents=prompt)
+        raw = response.text.strip()
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+        data = json.loads(raw)
+        if (isinstance(data, list) and len(data) == len(texts)
+                and all(isinstance(x, str) for x in data)):
+            return data
+    except Exception:
+        pass
+
+    # Если модель вернула некорректный JSON — переводим по одному фрагменту.
+    return [translate_text(t, api_key) for t in texts]
+
+
+class _HtmlSkeletonParser(HTMLParser):
+    """Разбирает HTML на токены: теги остаются нетронутыми, текст — переводится."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.tokens: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.tokens.append(("raw", self.get_starttag_text()))
+
+    def handle_startendtag(self, tag, attrs):
+        self.tokens.append(("raw", self.get_starttag_text()))
+
+    def handle_endtag(self, tag):
+        self.tokens.append(("raw", f"</{tag}>"))
+
+    def handle_data(self, data):
+        self.tokens.append(("text", data))
+
+    def handle_entityref(self, name):
+        self.tokens.append(("raw", f"&{name};"))
+
+    def handle_charref(self, name):
+        self.tokens.append(("raw", f"&#{name};"))
+
+
+def translate_html(html: str, api_key: str = None) -> str:
+    """
+    Переводит текст, сохраняя разметку оригинала.
+
+    Вместо того чтобы просить модель «воспроизвести форматирование» (что она
+    делает ненадёжно), оставляем все теги как есть и переводим только текстовые
+    узлы. Жирный, курсив, ссылки, спойлеры, абзацы и переносы остаются такими,
+    какими были.
+    """
+    if not html or "<" not in html:
+        return translate_text(html or "", api_key)
+
+    parser = _HtmlSkeletonParser()
+    parser.feed(html)
+    parser.close()
+
+    indexes = [i for i, (kind, value) in enumerate(parser.tokens)
+               if kind == "text" and value.strip()]
+    if not indexes:
+        return html
+
+    translated = translate_segments([parser.tokens[i][1] for i in indexes], api_key)
+    for i, new_text in zip(indexes, translated):
+        parser.tokens[i] = ("text", new_text)
+
+    return "".join(value for _, value in parser.tokens)
+
 
 def rewrite_text(text: str, word_count: int | None = None, api_key: str = None) -> str:
     client = get_gemini_client(api_key)

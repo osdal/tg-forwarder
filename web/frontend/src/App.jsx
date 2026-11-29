@@ -467,7 +467,7 @@ function App() {
   const handleTranslate = async () => { 
     if (!aiEnabled) { setUpgradeFeature("Перевод текста"); setShowUpgradeModal(true); return; }
     if (!editText) return; setAiLoading(true); 
-    try { const res = await fetchWithAuth('/api/ai/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: editText }) }); if (res.ok) setEditText((await res.json()).result); else showAlert((await res.json()).detail, "Ошибка", "error"); } catch (err) { showAlert(err.message, "Ошибка", "error"); } finally { setAiLoading(false); } 
+    try { const res = await fetchWithAuth('/api/ai/translate-formatted', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: editText }) }); if (res.ok) setEditText((await res.json()).result); else showAlert((await res.json()).detail, "Ошибка", "error"); } catch (err) { showAlert(err.message, "Ошибка", "error"); } finally { setAiLoading(false); } 
   }
   
   const handleRewrite = async () => { 

@@ -35,7 +35,7 @@ from shared.db import SessionLocal
 from shared.models import Post, PostStatus, PostMedia, Template, PostTemplate, TemplateFolder, Source, SourceTemplate, MediaLibrary, AppSettings, ClientLicense, TargetChannel, PartnerLanding, PartnerClick
 from shared.publisher import publish_post_to_channel
 from shared.minio_client import get_minio
-from shared.ai_helper import translate_text, rewrite_text, generate_text, generate_image, list_image_models
+from shared.ai_helper import translate_text, translate_html, rewrite_text, generate_text, generate_image, list_image_models
 from shared.pipeline import apply_pipeline
 from shared.text_utils import remove_links
 from scripts.refetch_media import refetch_post_media
@@ -258,6 +258,17 @@ async def api_translate(data: AITextRequest, x_view_as: str = Header(None), _=De
         s = (await session.execute(select(AppSettings).where(AppSettings.id == 1))).scalar_one_or_none()
         key = s.gemini_api_key if s else None
     try: return {"result": translate_text(data.text, api_key=key)}
+    except Exception as e: raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/ai/translate-formatted")
+async def api_translate_formatted(data: AITextRequest, x_view_as: str = Header(None), _=Depends(get_current_admin)):
+    """Перевод с сохранением HTML-разметки (жирный, курсив, ссылки, абзацы)."""
+    lic = get_effective_license(x_view_as)
+    check_ai_enabled(lic)
+    async with SessionLocal() as session:
+        s = (await session.execute(select(AppSettings).where(AppSettings.id == 1))).scalar_one_or_none()
+        key = s.gemini_api_key if s else None
+    try: return {"result": translate_html(data.text, api_key=key)}
     except Exception as e: raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/ai/rewrite")
