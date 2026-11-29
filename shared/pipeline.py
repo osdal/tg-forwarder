@@ -7,45 +7,61 @@ from shared.minio_client import get_minio
 
 log = logging.getLogger("pipeline")
 
-def apply_pipeline(text: str, steps_json: str | None, api_key: str | None = None, ai_enabled: bool = True) -> tuple[str, list[dict]]:
+MAX_DEPTH = 5
+AI_STEPS = {"translate", "rewrite", "generate_text"}
+
+
+def apply_pipeline(text: str, steps_json: str | None, api_key: str | None = None,
+                   ai_enabled: bool = True) -> tuple[str, list[dict]]:
     """
     Выполняет цепочку шагов над текстом.
     Возвращает: (новый_текст, список_новых_медиа_файлов)
     """
     if not steps_json:
-        return text, []
-    
+        return text or "", []
+
     try:
         steps = json.loads(steps_json)
     except Exception:
         log.error("Неверный формат JSON в pipeline_json")
-        return text, []
-        
-    current_text = text or ""
-    new_media = []
-    
-    # Шаги, требующие ИИ
-    AI_STEPS = ["translate", "rewrite", "generate_text"]
-    
+        return text or "", []
+
+    if not isinstance(steps, list):
+        return text or "", []
+
+    new_media: list[dict] = []
+    result = _apply_steps(text or "", steps, api_key, ai_enabled, new_media, 0)
+    return result, new_media
+
+
+def _apply_steps(text: str, steps: list, api_key, ai_enabled: bool,
+                 new_media: list[dict], depth: int) -> str:
+    if depth > MAX_DEPTH:
+        log.warning("[PIPELINE] Достигнута максимальная вложенность (%d)", MAX_DEPTH)
+        return text
+
+    current = text
     for step in steps:
-        step_type = step.get("type")
-        params = step.get("params", {})
-        
-        if step_type in AI_STEPS and not ai_enabled:
-            log.warning(f"Пропущен шаг {step_type}: ИИ недоступен на этом тарифе.")
+        if not isinstance(step, dict):
             continue
-            
+        step_type = step.get("type")
+        params = step.get("params") or {}
+
+        if step_type in AI_STEPS and not ai_enabled:
+            log.warning("[PIPELINE] Пропущен шаг %s: ИИ недоступен на этом тарифе", step_type)
+            continue
+
         try:
             if step_type == "remove_links":
-                current_text = remove_links_html(current_text)
+                current = remove_links_html(current)
             elif step_type == "translate":
-                current_text = translate_html(current_text, api_key=api_key)
+                current = translate_html(current, api_key=api_key)
             elif step_type == "rewrite":
-                word_count = params.get("words")
-                current_text = rewrite_html(current_text, word_count=word_count, api_key=api_key)
+                current = rewrite_html(current, word_count=params.get("words"), api_key=api_key)
             elif step_type == "generate_text":
-                prompt = params.get("prompt", "")
-                current_text = generate_html(current_text, prompt, api_key=api_key)
+                current = generate_html(current, params.get("prompt", ""), api_key=api_key)
+            elif step_type == "condition":
+                current = _apply_condition(current, params, api_key, ai_enabled, new_media, depth + 1)
             elif step_type == "generate_image":
                 prompt = params.get("prompt", "")
                 width = params.get("width", 1080)
@@ -53,10 +69,42 @@ def apply_pipeline(text: str, steps_json: str | None, api_key: str | None = None
                 if prompt:
                     image_bytes = generate_image(prompt, width=width, height=height)
                     minio_key = f"pipeline/{uuid.uuid4().hex[:8]}.jpg"
-                    get_minio().upload_bytes(minio_key, image_bytes, content_type="image/jpeg", tags={"keep": "true"})
+                    get_minio().upload_bytes(minio_key, image_bytes, content_type="image/jpeg",
+                                             tags={"keep": "true"})
                     new_media.append({"key": minio_key, "type": "photo"})
         except Exception as e:
-            log.error(f"Ошибка в шаге {step_type}: {e}")
+            log.error("[PIPELINE] Ошибка в шаге %s: %s", step_type, e)
             continue
-            
-    return current_text, new_media
+
+    return current
+
+
+def _apply_condition(text: str, params: dict, api_key, ai_enabled: bool,
+                     new_media: list[dict], depth: int) -> str:
+    """
+    Условие: ищет подстроки в текущем тексте и выполняет одну из вложенных цепочек.
+
+    mode = "any" (ИЛИ, достаточно любого совпадения) или
+           "all" (И, должны присутствовать все подстроки).
+    Проверка идёт по тексту в момент выполнения шага — то есть после предыдущих шагов.
+    """
+    raw = params.get("needles") or []
+    if isinstance(raw, str):
+        raw = [n.strip() for n in raw.split("\n")]
+    needles = [n.strip() for n in raw if isinstance(n, str) and n.strip()]
+
+    branch_key = "else_steps"
+    if needles:
+        case_sensitive = bool(params.get("case_sensitive", False))
+        haystack = text if case_sensitive else text.lower()
+        check = [n if case_sensitive else n.lower() for n in needles]
+        matched = [n for n in check if n in haystack]
+        hit = (len(matched) == len(needles)) if params.get("mode") == "all" else bool(matched)
+        branch_key = "then_steps" if hit else "else_steps"
+        log.info("[PIPELINE] Условие mode=%s needles=%s → %s (%d совпадений)",
+                 params.get("mode", "any"), needles, "THEN" if hit else "ELSE", len(matched))
+
+    branch = params.get(branch_key) or []
+    if not isinstance(branch, list):
+        return text
+    return _apply_steps(text, branch, api_key, ai_enabled, new_media, depth)

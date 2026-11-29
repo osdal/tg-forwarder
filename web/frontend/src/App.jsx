@@ -56,6 +56,137 @@ const Modal = ({ isOpen, onClose, title, children, maxWidth = "max-w-2xl" }) => 
   );
 };
 
+const STEP_TYPES = [
+  { value: 'remove_links', label: '🧹 Очистить ссылки' },
+  { value: 'rewrite', label: '🔄 Рерайт' },
+  { value: 'translate', label: '🇷🇺 Перевод' },
+  { value: 'generate_text', label: '✨ Написать с ИИ' },
+  { value: 'generate_image', label: '🎨 Сгенерировать картинку' },
+  { value: 'condition', label: '🔀 Условие' },
+];
+
+const makePipelineStep = (type) => {
+  const params = {};
+  if (type === 'rewrite') params.words = 30;
+  if (type === 'generate_text') params.prompt = '';
+  if (type === 'generate_image') { params.prompt = ''; params.width = 1080; params.height = 1080; }
+  if (type === 'condition') {
+    params.needles = []; params.mode = 'any';
+    params.case_sensitive = false; params.then_steps = []; params.else_steps = [];
+  }
+  return { type, params };
+};
+
+const AddStepRow = ({ onAdd }) => {
+  const [type, setType] = useState('remove_links');
+  return (
+    <div className="flex flex-col sm:flex-row gap-2">
+      <select value={type} onChange={e => setType(e.target.value)} className="border rounded-lg p-2 text-sm flex-grow outline-none focus:ring-2 focus:ring-purple-500">
+        {STEP_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+      </select>
+      <button type="button" onClick={() => onAdd(makePipelineStep(type))} className="w-full sm:w-auto bg-gray-800 hover:bg-gray-900 text-white px-5 py-2 rounded-lg text-sm font-bold transition">+ Добавить шаг</button>
+    </div>
+  );
+};
+
+const MAX_STEP_DEPTH = 5;
+
+const StepEditor = ({ steps, onChange, depth = 0 }) => {
+  const replaceAt = (idx, step) => onChange(steps.map((s, i) => i === idx ? step : s));
+  const removeAt = (idx) => onChange(steps.filter((_, i) => i !== idx));
+  const moveAt = (idx, dir) => {
+    const copy = [...steps];
+    if (dir === 'up' && idx > 0) [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+    else if (dir === 'down' && idx < steps.length - 1) [copy[idx + 1], copy[idx]] = [copy[idx], copy[idx + 1]];
+    onChange(copy);
+  };
+  const setParam = (idx, field, value) => {
+    const step = steps[idx];
+    replaceAt(idx, { ...step, params: { ...(step.params || {}), [field]: value } });
+  };
+
+  return (
+    <div className={`flex flex-col gap-3 ${depth > 0 ? 'border-l-2 border-purple-200 pl-3 ml-1' : ''}`}>
+      {steps.map((step, idx) => {
+        const p = step.params || {};
+        return (
+          <div key={idx} className="bg-white p-3 rounded-xl border border-gray-200 shadow-sm">
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-gray-400 w-8 text-center text-xs">{depth > 0 ? `${depth}.${idx + 1}` : idx + 1}</span>
+              <select value={step.type} onChange={e => replaceAt(idx, makePipelineStep(e.target.value))} className="border rounded-lg p-2 text-sm font-bold flex-grow outline-none focus:ring-2 focus:ring-purple-500">
+                {STEP_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+              </select>
+              <div className="flex gap-1 shrink-0">
+                <button type="button" onClick={() => moveAt(idx, 'up')} disabled={idx === 0} className="text-gray-400 hover:text-gray-700 disabled:opacity-30 p-1">⬆️</button>
+                <button type="button" onClick={() => moveAt(idx, 'down')} disabled={idx === steps.length - 1} className="text-gray-400 hover:text-gray-700 disabled:opacity-30 p-1">⬇️</button>
+                <button type="button" onClick={() => removeAt(idx)} className="text-red-400 hover:text-red-600 p-1 font-bold">&times;</button>
+              </div>
+            </div>
+
+            {step.type === 'rewrite' && (
+              <div className="ml-10 mt-2 flex items-center gap-2">
+                <span className="text-xs font-medium text-gray-600">Слов:</span>
+                <input type="number" className="border rounded-lg p-1.5 text-sm w-24 outline-none focus:ring-2 focus:ring-purple-500" value={p.words || 30} onChange={e => setParam(idx, 'words', parseInt(e.target.value))} />
+              </div>
+            )}
+
+            {step.type === 'generate_text' && (
+              <div className="ml-10 mt-2">
+                <input type="text" className="border rounded-lg p-2 text-sm w-full outline-none focus:ring-2 focus:ring-purple-500" placeholder="Инструкция для ИИ (например: 'Сделай текст короче')..." value={p.prompt || ''} onChange={e => setParam(idx, 'prompt', e.target.value)} />
+              </div>
+            )}
+
+            {step.type === 'generate_image' && (
+              <div className="ml-10 mt-2 flex flex-col sm:flex-row gap-2">
+                <input type="text" className="border rounded-lg p-2 text-sm flex-grow outline-none focus:ring-2 focus:ring-purple-500" placeholder="Промпт картинки..." value={p.prompt || ''} onChange={e => setParam(idx, 'prompt', e.target.value)} />
+                <div className="flex gap-2">
+                  <input type="number" className="border rounded-lg p-2 text-sm w-20 outline-none focus:ring-2 focus:ring-purple-500" placeholder="Ширина" value={p.width || 1080} onChange={e => setParam(idx, 'width', parseInt(e.target.value))} />
+                  <input type="number" className="border rounded-lg p-2 text-sm w-20 outline-none focus:ring-2 focus:ring-purple-500" placeholder="Высота" value={p.height || 1080} onChange={e => setParam(idx, 'height', parseInt(e.target.value))} />
+                </div>
+              </div>
+            )}
+
+            {step.type === 'condition' && (
+              <div className="ml-10 mt-3 flex flex-col gap-3">
+                <div className="flex flex-col gap-2">
+                  <label className="text-xs font-bold text-gray-600">Фрагменты для поиска (один на строку)</label>
+                  <textarea rows={3} className="border rounded-lg p-2 text-sm w-full outline-none focus:ring-2 focus:ring-purple-500 font-mono" placeholder={'tg-forwarder.duckdns.org/r/12\nref=partnerA'} value={(p.needles || []).join('\n')} onChange={e => setParam(idx, 'needles', e.target.value.split('\n').map(s => s.trim()).filter(Boolean))} />
+                  <div className="flex flex-wrap gap-4">
+                    <label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                      <input type="checkbox" className="accent-purple-600" checked={p.mode !== 'all'} onChange={e => setParam(idx, 'mode', e.target.checked ? 'any' : 'all')} />
+                      ИЛИ — достаточно любого совпадения
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                      <input type="checkbox" className="accent-purple-600" checked={!!p.case_sensitive} onChange={e => setParam(idx, 'case_sensitive', e.target.checked)} />
+                      Учитывать регистр
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-gray-400">Проверка идёт по тексту в момент шага — ставьте условие перед «Очистить ссылки».</p>
+                </div>
+
+                <div className="bg-purple-50 p-3 rounded-lg">
+                  <div className="text-xs font-bold text-purple-800 mb-2">✅ Если совпало</div>
+                  <StepEditor steps={p.then_steps || []} onChange={next => setParam(idx, 'then_steps', next)} depth={depth + 1} />
+                </div>
+                <div className="bg-gray-50 p-3 rounded-lg">
+                  <div className="text-xs font-bold text-gray-700 mb-2">➡️ Иначе</div>
+                  <StepEditor steps={p.else_steps || []} onChange={next => setParam(idx, 'else_steps', next)} depth={depth + 1} />
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {depth >= MAX_STEP_DEPTH ? (
+        <p className="text-xs text-amber-600">Достигнута максимальная вложенность ({MAX_STEP_DEPTH})</p>
+      ) : (
+        <AddStepRow onAdd={step => onChange([...steps, step])} />
+      )}
+    </div>
+  );
+};
+
 const fmtDateTime = (s) => {
   if (!s) return '—';
   const iso = /Z|[+-]\d\d:?\d\d$/.test(s) ? s : s + 'Z';
@@ -1615,62 +1746,9 @@ function App() {
       {/* МОДАЛКА НАСТРОЙКИ ЦЕПОЧКИ */}
       <Modal isOpen={!!pipelineSource} onClose={() => setPipelineSource(null)} title={`Цепочка: ${pipelineSource?.title}`}>
         <div className="flex flex-col gap-4">
-          <p className="text-sm text-gray-500 bg-gray-50 p-3 rounded-lg border">Эти шаги будут выполняться по порядку при появлении нового поста из этого источника.</p>
-          
-          <div className="flex flex-col gap-3">
-            {pipelineSteps.map((step, idx) => (
-              <div key={idx} className="flex flex-col gap-3 bg-white p-4 rounded-xl border border-gray-200 shadow-sm relative">
-                <div className="flex items-center gap-3">
-                  <span className="font-bold text-gray-400 w-6 text-center">{idx + 1}</span>
-                  <select className="border rounded-lg p-2 text-sm font-bold flex-grow outline-none focus:ring-2 focus:ring-purple-500" value={step.type} onChange={e => updatePipelineStep(idx, 'type', e.target.value)}>
-                    <option value="remove_links">🧹 Очистить ссылки</option>
-                    <option value="rewrite">🔄 Рерайт</option>
-                    <option value="translate">🇷🇺 Перевод</option>
-                    <option value="generate_text">✨ Написать с ИИ</option>
-                    <option value="generate_image">🎨 Сгенерировать картинку</option>
-                  </select>
-                  <div className="flex gap-1">
-                    <button onClick={() => movePipelineStep(idx, 'up')} disabled={idx === 0} className="text-gray-400 hover:text-gray-700 disabled:opacity-30 p-1">⬆️</button>
-                    <button onClick={() => movePipelineStep(idx, 'down')} disabled={idx === pipelineSteps.length - 1} className="text-gray-400 hover:text-gray-700 disabled:opacity-30 p-1">⬇️</button>
-                    <button onClick={() => setPipelineSteps(pipelineSteps.filter((_, i) => i !== idx))} className="text-red-400 hover:text-red-600 p-1 ml-2 font-bold">&times;</button>
-                  </div>
-                </div>
-                
-                {step.type === 'rewrite' && (
-                  <div className="ml-9 flex items-center gap-2">
-                    <span className="text-xs font-medium text-gray-600">Слов:</span>
-                    <input type="number" className="border rounded-lg p-1.5 text-sm w-24 outline-none focus:ring-2 focus:ring-purple-500" value={step.params.words || 30} onChange={e => updatePipelineStep(idx, 'words', parseInt(e.target.value))} />
-                  </div>
-                )}
-                {step.type === 'generate_text' && (
-                  <div className="ml-9">
-                    <input type="text" className="border rounded-lg p-2 text-sm w-full outline-none focus:ring-2 focus:ring-purple-500" placeholder="Инструкция для ИИ (например: 'Сделай текст короче')..." value={step.params.prompt || ""} onChange={e => updatePipelineStep(idx, 'prompt', e.target.value)} />
-                  </div>
-                )}
-                {step.type === 'generate_image' && (
-                  <div className="ml-9 flex flex-col sm:flex-row gap-2">
-                    <input type="text" className="border rounded-lg p-2 text-sm flex-grow outline-none focus:ring-2 focus:ring-purple-500" placeholder="Промпт картинки..." value={step.params.prompt || ""} onChange={e => updatePipelineStep(idx, 'prompt', e.target.value)} />
-                    <div className="flex gap-2">
-                      <input type="number" className="border rounded-lg p-2 text-sm w-20 outline-none focus:ring-2 focus:ring-purple-500" placeholder="Ширина" value={step.params.width || 1080} onChange={e => updatePipelineStep(idx, 'width', parseInt(e.target.value))} />
-                      <input type="number" className="border rounded-lg p-2 text-sm w-20 outline-none focus:ring-2 focus:ring-purple-500" placeholder="Высота" value={step.params.height || 1080} onChange={e => updatePipelineStep(idx, 'height', parseInt(e.target.value))} />
-                    </div>
-                  </div>
-                )}
-              </div>
-            ))}
-            {pipelineSteps.length === 0 && <div className="text-center text-gray-400 py-8 bg-gray-50 rounded-xl border border-dashed">Цепочка пуста (посты будут приходить как есть)</div>}
-          </div>
+          <p className="text-sm text-gray-500 bg-gray-50 p-3 rounded-lg border">Шаги выполняются по порядку. «Условие» ищет фрагменты в текущем тексте и выбирает ветку «Если совпало» или «Иначе» — внутри веток можно добавлять шаги и новые условия (ELSE IF).</p>
 
-          <div className="flex flex-col sm:flex-row gap-2 border-t pt-4 mt-2">
-            <select id="addStepSelect" className="border rounded-lg p-2 text-sm flex-grow outline-none focus:ring-2 focus:ring-purple-500">
-              <option value="remove_links">🧹 Очистить ссылки</option>
-              <option value="rewrite">🔄 Рерайт</option>
-              <option value="translate">🇷🇺 Перевод</option>
-              <option value="generate_text">✨ Написать с ИИ</option>
-              <option value="generate_image">🎨 Сгенерировать картинку</option>
-            </select>
-            <button onClick={() => { const sel = document.getElementById('addStepSelect'); addPipelineStep(sel.value); }} className="w-full sm:w-auto bg-gray-800 hover:bg-gray-900 text-white px-6 py-2 rounded-lg text-sm font-bold transition shadow">+ Добавить шаг</button>
-          </div>
+          <StepEditor steps={pipelineSteps} onChange={setPipelineSteps} />
 
           <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 mt-2">
             <button onClick={() => setPipelineSource(null)} className="px-6 py-2 text-gray-600 font-medium hover:bg-gray-100 rounded-lg transition">Отмена</button>
