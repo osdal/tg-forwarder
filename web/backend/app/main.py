@@ -7,7 +7,14 @@ import hmac
 import hashlib
 import jwt
 import json
+import logging
 from datetime import datetime, timedelta, timezone
+
+# Логи наших модулей должны попадать в stdout контейнера,
+# иначе «смотри лог бэкенда» из clear_channel ничего не даёт.
+logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("clear_channel").setLevel(logging.INFO)
+logging.getLogger("publisher").setLevel(logging.INFO)
 
 from fastapi import FastAPI, HTTPException, File, UploadFile, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware

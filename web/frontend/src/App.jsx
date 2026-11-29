@@ -25,7 +25,7 @@ const Dialog = ({ isOpen, title, message, type, onConfirm, onCancel }) => {
           {type === 'confirm' && (
             <button onClick={onCancel} className="px-4 py-2.5 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold hover:bg-gray-50 transition flex-1 shadow-sm">Отмена</button>
           )}
-          <button onClick={onConfirm} className={`px-4 py-2.5 text-white rounded-xl font-bold transition shadow-md flex-1 ${type === 'error' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'}`}>
+          <button onClick={onConfirm || onCancel} className={`px-4 py-2.5 text-white rounded-xl font-bold transition shadow-md flex-1 ${type === 'error' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'}`}>
             ОК
           </button>
         </div>
@@ -175,7 +175,8 @@ function App() {
   const [dialog, setDialog] = useState({ isOpen: false, title: "", message: "", type: "info", onConfirm: null, onCancel: null });
 
   const showAlert = (message, title = "Уведомление", type = "info") => {
-    setDialog({ isOpen: true, title, message, type, onConfirm: null, onCancel: () => setDialog(prev => ({ ...prev, isOpen: false })) });
+    const close = () => setDialog(prev => ({ ...prev, isOpen: false }));
+    setDialog({ isOpen: true, title, message, type, onConfirm: close, onCancel: close });
   };
 
   const showConfirm = (message, onConfirm, title = "Подтверждение") => {

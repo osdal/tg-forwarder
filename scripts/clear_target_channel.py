@@ -52,67 +52,87 @@ async def clear_target_channel() -> tuple[bool, str]:
 
         log.info(f"[CLEAR] Начинаем удаление из канала: {entity.title}")
         
-        # 2. Собираем и удаляем
-        message_ids = []
+        # 2. Собираем и удаляем.
+        # Служебные сообщения Telegram (создание канала, изменение фото и т.п.)
+        # удалить нельзя — они не считаются «контентом» и не должны мешать проверке.
+        message_ids: list[int] = []
         total_iterated = 0
         total_deleted = 0
-        
+
         async for msg in client.iter_messages(entity, limit=None):
-            message_ids.append(msg.id)
             total_iterated += 1
+            if getattr(msg, "action", None) is not None:
+                log.info(f"[CLEAR] Пропускаем служебное id={msg.id}: {type(msg.action).__name__}")
+                continue
+            message_ids.append(msg.id)
             if len(message_ids) >= 100:
                 try:
-                    res = await client.delete_messages(entity, message_ids, revoke=True)
-                    for r in res:
-                        total_deleted += r.pts_count
+                    await client.delete_messages(entity, message_ids, revoke=True)
+                    # pts_count — это счётчик обновлений, а НЕ число удалённых сообщений.
+                    total_deleted += len(message_ids)
                 except ChatAdminRequiredError:
                     return False, (
-                        f"Ошибка прав: аккаунт Аллы не является администратором в канале '{entity.title}'. "
-                        f"Добавь её в администраторы канала с правом 'Удалять сообщения'."
+                        f"Ошибка прав: аккаунт-сборщик не является администратором в канале "
+                        f"'{entity.title}'. Добавьте его в админы с правом удалять сообщения."
                     )
                 except MessageDeleteForbiddenError:
-                    return False, "Telegram запрещает удаление этих сообщений (возможно, они старше лимита или принадлежат другим пользователям)."
-                
-                log.info(f"[CLEAR] Пачка: обработано={total_iterated}, реально удалено={total_deleted}")
+                    return False, "Telegram запрещает удаление этих сообщений."
+                log.info(f"[CLEAR] Пачка: просмотрено={total_iterated}, удалено={total_deleted}")
                 message_ids = []
                 await asyncio.sleep(1)
-        
-        # Финальная пачка
+
         if message_ids:
             try:
-                res = await client.delete_messages(entity, message_ids, revoke=True)
-                for r in res:
-                    total_deleted += r.pts_count
+                await client.delete_messages(entity, message_ids, revoke=True)
+                total_deleted += len(message_ids)
             except ChatAdminRequiredError:
                 return False, (
-                    f"Ошибка прав: аккаунт Аллы не является администратором в канале '{entity.title}'. "
-                    f"Добавь её в администраторы канала с правом 'Удалять сообщения'."
+                    f"Ошибка прав: аккаунт-сборщик не является администратором в канале "
+                    f"'{entity.title}'. Добавьте его в админы с правом удалять сообщения."
                 )
             except MessageDeleteForbiddenError:
                 return False, "Telegram запрещает удаление этих сообщений."
-            
-            log.info(f"[CLEAR] Финальная пачка: обработано={total_iterated}, реально удалено={total_deleted}")
+            log.info(f"[CLEAR] Финальная пачка: просмотрено={total_iterated}, удалено={total_deleted}")
 
-        # 3. Проверяем остатки
-        await asyncio.sleep(2)
-        remaining = 0
-        async for _ in client.iter_messages(entity, limit=10):
-            remaining += 1
-        
-        log.info(f"[CLEAR] После удаления в канале осталось (первые 10): {remaining}")
+        # 3. Проверяем остатки.
+        # Telegram ещё пару секунд может отдавать удалённые сообщения из кэша,
+        # а collector/bot за время очистки успевают опубликовать новое — поэтому
+        # делаем несколько попыток и при необходимости добиваем остаток.
+        async def remaining_ids() -> list[int]:
+            ids: list[int] = []
+            async for msg in client.iter_messages(entity, limit=20):
+                if getattr(msg, "action", None) is not None:
+                    log.info(f"[CLEAR] Остаток: служебное id={msg.id}: {type(msg.action).__name__}")
+                    continue
+                ids.append(msg.id)
+            return ids
+
+        leftover: list[int] = []
+        for attempt in range(1, 5):
+            await asyncio.sleep(3)
+            leftover = await remaining_ids()
+            log.info(f"[CLEAR] Проверка {attempt}/4: осталось={len(leftover)} ids={leftover[:10]}")
+            if not leftover:
+                break
+            if attempt < 4:
+                try:
+                    await client.delete_messages(entity, leftover, revoke=True)
+                    total_deleted += len(leftover)
+                except Exception as e:
+                    log.warning(f"[CLEAR] Не удалось добить остаток: {e}")
 
         if total_deleted == 0 and total_iterated > 0:
             return False, (
                 f"Канал '{entity.title}' найден, но Telegram отказал в удалении. "
-                f"Скорее всего, у Аллы нет прав администратора. Добавь её в админы канала."
+                "Проверьте права администратора у аккаунта-сборщика."
             )
 
-        if remaining > 0:
+        if leftover:
             return False, (
-                f"Частично: удалено {total_deleted} из {total_iterated}. "
-                f"В канале ещё есть сообщения (смотри лог бэкенда)."
+                f"Не удалось удалить {len(leftover)} сообщений: {leftover[:10]}. "
+                "Проверьте права администратора и удалите их вручную."
             )
-            
+
         return True, f"Канал '{entity.title}' очищен. Удалено сообщений: {total_deleted}"
         
     except Exception as e:
