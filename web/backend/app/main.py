@@ -37,7 +37,7 @@ from shared.publisher import publish_post_to_channel
 from shared.minio_client import get_minio
 from shared.ai_helper import translate_text, translate_html, rewrite_text, rewrite_html, generate_text, generate_html, generate_image, list_image_models
 from shared.pipeline import apply_pipeline
-from shared.text_utils import remove_links
+from shared.text_utils import remove_links_html
 from scripts.refetch_media import refetch_post_media
 from scripts.clear_target_channel import clear_target_channel
 
@@ -162,6 +162,16 @@ async def run_post_pipeline(post_id: int, x_view_as: str = Header(None), _=Depen
         gemini_key = app_settings.gemini_api_key if app_settings else None
         
         source = post.source
+        if not source:
+            raise HTTPException(
+                status_code=400,
+                detail="У ручного поста нет источника. Цепочку можно настроить только для источника: «Источники» → «🧠 Цепочка»."
+            )
+        if not source.pipeline_json:
+            raise HTTPException(
+                status_code=400,
+                detail=f"У источника «{source.title}» цепочка не настроена."
+            )
         current_text = post.edited_text or post.original_text or ""
         
         new_text, new_media = apply_pipeline(
@@ -283,7 +293,7 @@ async def api_rewrite(data: AITextRequest, x_view_as: str = Header(None), _=Depe
 
 @app.post("/api/ai/remove-links")
 async def api_remove_links(data: AITextRequest, _=Depends(get_current_admin)):
-    try: return {"result": remove_links(data.text)}
+    try: return {"result": remove_links_html(data.text)}
     except Exception as e: raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/ai/generate")

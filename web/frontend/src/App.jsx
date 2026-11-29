@@ -378,7 +378,6 @@ function App() {
   }
 
   const handleRunPipeline = async () => {
-    if (!aiEnabled) { setUpgradeFeature("Прогон цепочки"); setShowUpgradeModal(true); return; }
     showConfirm("Прогнать цепочку? Текущий текст будет перезаписан.", async () => {
       setRunningPipeline(true);
       try {
