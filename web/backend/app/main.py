@@ -35,7 +35,7 @@ from shared.db import SessionLocal
 from shared.models import Post, PostStatus, PostMedia, Template, PostTemplate, TemplateFolder, Source, SourceTemplate, MediaLibrary, AppSettings, ClientLicense, TargetChannel, PartnerLanding, PartnerClick
 from shared.publisher import publish_post_to_channel
 from shared.minio_client import get_minio
-from shared.ai_helper import translate_text, translate_html, rewrite_text, generate_text, generate_image, list_image_models
+from shared.ai_helper import translate_text, translate_html, rewrite_text, rewrite_html, generate_text, generate_html, generate_image, list_image_models
 from shared.pipeline import apply_pipeline
 from shared.text_utils import remove_links
 from scripts.refetch_media import refetch_post_media
@@ -278,7 +278,7 @@ async def api_rewrite(data: AITextRequest, x_view_as: str = Header(None), _=Depe
     async with SessionLocal() as session:
         s = (await session.execute(select(AppSettings).where(AppSettings.id == 1))).scalar_one_or_none()
         key = s.gemini_api_key if s else None
-    try: return {"result": rewrite_text(data.text, data.word_count, api_key=key)}
+    try: return {"result": rewrite_html(data.text, data.word_count, api_key=key)}
     except Exception as e: raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/ai/remove-links")
@@ -293,7 +293,7 @@ async def api_generate(data: AIGenerateRequest, x_view_as: str = Header(None), _
     async with SessionLocal() as session:
         s = (await session.execute(select(AppSettings).where(AppSettings.id == 1))).scalar_one_or_none()
         key = s.gemini_api_key if s else None
-    try: return {"result": generate_text(data.prompt, data.base_text or "", api_key=key)}
+    try: return {"result": generate_html(data.base_text or "", data.prompt, api_key=key)}
     except Exception as e: raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/ai/image-models")

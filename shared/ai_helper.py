@@ -27,20 +27,24 @@ def translate_text(text: str, api_key: str = None) -> str:
     return response.text.strip()
 
 
-def translate_segments(texts: list[str], api_key: str = None) -> list[str]:
-    """Переводит несколько фрагментов одним запросом, сохраняя порядок."""
+def _batch_transform(texts: list[str], instruction: str, api_key, single_fn) -> list[str]:
+    """
+    Обрабатывает фрагменты одним запросом к Gemini, сохраняя порядок.
+
+    Если модель вернула некорректный JSON — откатываемся к вызову single_fn
+    для каждого фрагмента по отдельности.
+    """
     texts = list(texts)
     if not texts:
         return []
     if len(texts) == 1:
-        return [translate_text(texts[0], api_key)]
+        return [single_fn(texts[0], api_key)]
 
     client = get_gemini_client(api_key)
     prompt = (
-        "Переведи каждый элемент массива на русский язык. "
-        "Сохрани эмодзи, ссылки и специальные символы без изменений. "
-        "Верни ТОЛЬКО JSON-массив строк той же длины и в том же порядке. "
-        "Никаких пояснений и обёрток вокруг массива.\n\n"
+        instruction
+        + " Верни ТОЛЬКО JSON-массив строк той же длины и в том же порядке. "
+          "Никаких пояснений и обёрток вокруг массива.\n\n"
         + json.dumps(texts, ensure_ascii=False)
     )
     try:
@@ -51,12 +55,24 @@ def translate_segments(texts: list[str], api_key: str = None) -> list[str]:
         data = json.loads(raw)
         if (isinstance(data, list) and len(data) == len(texts)
                 and all(isinstance(x, str) for x in data)):
-            return data
+            # Модель иногда вставляет разметку внутрь текстового фрагмента —
+            # вырезаем её, чтобы не получить вложенные/лишние теги.
+            return [re.sub(r"<[^>]*>", "", x) for x in data]
     except Exception:
         pass
 
-    # Если модель вернула некорректный JSON — переводим по одному фрагменту.
-    return [translate_text(t, api_key) for t in texts]
+    return [single_fn(t, api_key) for t in texts]
+
+
+def translate_segments(texts: list[str], api_key: str = None) -> list[str]:
+    """Переводит несколько фрагментов одним запросом, сохраняя порядок."""
+    return _batch_transform(
+        texts,
+        "Переведи каждый элемент массива на русский язык. "
+        "Сохрани эмодзи, ссылки и специальные символы без изменений.",
+        api_key,
+        translate_text,
+    )
 
 
 class _HtmlSkeletonParser(HTMLParser):
@@ -85,6 +101,32 @@ class _HtmlSkeletonParser(HTMLParser):
         self.tokens.append(("raw", f"&#{name};"))
 
 
+def _map_html_text_nodes(html: str, mapper, api_key, empty_factory=None) -> str:
+    """
+    Применяет mapper к текстовым узлам HTML, оставляя разметку нетронутой.
+
+    mapper(list[str], api_key) -> list[str]
+    empty_factory() — что вернуть, если в HTML нет текстовых узлов.
+    """
+    if not html or "<" not in html:
+        return mapper([html or ""], api_key)[0]
+
+    parser = _HtmlSkeletonParser()
+    parser.feed(html)
+    parser.close()
+
+    indexes = [i for i, (kind, value) in enumerate(parser.tokens)
+               if kind == "text" and value.strip()]
+    if not indexes:
+        return empty_factory() if empty_factory else html
+
+    new_values = mapper([parser.tokens[i][1] for i in indexes], api_key)
+    for i, new_text in zip(indexes, new_values):
+        parser.tokens[i] = ("text", new_text)
+
+    return "".join(value for _, value in parser.tokens)
+
+
 def translate_html(html: str, api_key: str = None) -> str:
     """
     Переводит текст, сохраняя разметку оригинала.
@@ -94,23 +136,7 @@ def translate_html(html: str, api_key: str = None) -> str:
     узлы. Жирный, курсив, ссылки, спойлеры, абзацы и переносы остаются такими,
     какими были.
     """
-    if not html or "<" not in html:
-        return translate_text(html or "", api_key)
-
-    parser = _HtmlSkeletonParser()
-    parser.feed(html)
-    parser.close()
-
-    indexes = [i for i, (kind, value) in enumerate(parser.tokens)
-               if kind == "text" and value.strip()]
-    if not indexes:
-        return html
-
-    translated = translate_segments([parser.tokens[i][1] for i in indexes], api_key)
-    for i, new_text in zip(indexes, translated):
-        parser.tokens[i] = ("text", new_text)
-
-    return "".join(value for _, value in parser.tokens)
+    return _map_html_text_nodes(html, translate_segments, api_key)
 
 
 def rewrite_text(text: str, word_count: int | None = None, api_key: str = None) -> str:
@@ -146,6 +172,58 @@ def generate_text(prompt: str, base_text: str = "", api_key: str = None) -> str:
         )
     response = client.models.generate_content(model='gemini-2.5-flash', contents=full_prompt)
     return response.text.strip()
+
+
+def rewrite_segments(texts: list[str], word_count: int | None = None, api_key: str = None) -> list[str]:
+    # Лимит слов относится ко всему посту, а не к каждому фрагменту,
+    # иначе короткие фрагменты раздуваются до указанного объёма каждый.
+    count_hint = (
+        f"Общий объём всех элементов вместе должен быть примерно {word_count} слов. "
+        if word_count
+        else "Сохрани примерный объём исходного текста. "
+    )
+    return _batch_transform(
+        texts,
+        "Сделай рерайт каждого элемента массива на русском языке. "
+        "Сохрани ссылки, эмодзи и специальные символы. "
+        "Измени формулировки, чтобы текст стал уникальным. " + count_hint,
+        api_key,
+        lambda t, key: rewrite_text(t, None, key),
+    )
+
+
+def rewrite_html(html: str, word_count: int | None = None, api_key: str = None) -> str:
+    """Рерайт с сохранением форматирования оригинала."""
+    return _map_html_text_nodes(
+        html,
+        lambda texts, key: rewrite_segments(texts, word_count, key),
+        api_key,
+    )
+
+
+def generate_segments(texts: list[str], prompt: str, api_key: str = None) -> list[str]:
+    return _batch_transform(
+        texts,
+        "Перепиши каждый элемент массива согласно заданию. "
+        "Верни готовый текст на русском языке, сохрани ссылки и эмодзи, если уместны. "
+        f"Задание: {prompt}",
+        api_key,
+        lambda t, key: generate_text(prompt, t, key),
+    )
+
+
+def generate_html(html: str, prompt: str, api_key: str = None) -> str:
+    """Генерация по заданию с сохранением форматирования оригинала.
+
+    Если редактор пуст — создаём новый пост в абзаце <p>.
+    """
+    return _map_html_text_nodes(
+        html,
+        lambda texts, key: generate_segments(texts, prompt, key),
+        api_key,
+        empty_factory=lambda: f"<p>{generate_text(prompt, '', api_key)}</p>",
+    )
+
 
 def generate_image(prompt: str, width: int = 1024, height: int = 1024, model: str = "flux", seed: int | None = None, nologo: bool = True) -> bytes:
     encoded_prompt = urllib.parse.quote(prompt, safe='')
