@@ -187,6 +187,11 @@ const StepEditor = ({ steps, onChange, depth = 0 }) => {
   );
 };
 
+const stripHtml = (s) => {
+  if (!s) return '';
+  return String(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+};
+
 const fmtDateTime = (s) => {
   if (!s) return '—';
   const iso = /Z|[+-]\d\d:?\d\d$/.test(s) ? s : s + 'Z';
@@ -1354,7 +1359,10 @@ function App() {
               <h2 className="text-lg font-bold mb-4">Создать шаблон</h2>
               <form onSubmit={handleCreateTemplate} className="bg-white p-4 rounded shadow flex flex-col gap-3">
                 <input placeholder="Название" className="p-2 border rounded" value={newTemplate.name} onChange={e => setNewTemplate({...newTemplate, name: e.target.value})} required />
-                <textarea placeholder="Текст" className="p-2 border rounded h-24" value={newTemplate.text} onChange={e => setNewTemplate({...newTemplate, text: e.target.value})} />
+                <div>
+                  <label className="block text-xs font-bold text-gray-600 mb-1">Текст шаблона</label>
+                  <RichTextEditor value={newTemplate.text} onChange={text => setNewTemplate(prev => ({ ...prev, text }))} />
+                </div>
                 <select className="p-2 border rounded" value={newTemplate.attach_mode} onChange={e => setNewTemplate({...newTemplate, attach_mode: e.target.value})}><option value="append">В конец</option><option value="prepend">В начало</option><option value="standalone">Отдельное</option></select>
                 <select className="p-2 border rounded" value={newTemplate.folder_id} onChange={e => setNewTemplate({...newTemplate, folder_id: e.target.value})}><option value="">-- Без папки --</option>{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select>
                 <div className="border-t pt-3 mt-1"><label className="block text-xs font-bold text-gray-600 mb-1">Медиа шаблона</label><input type="file" onChange={handleUploadTemplateMedia} disabled={tplUploading} className="block w-full text-xs" /></div>
@@ -1367,7 +1375,7 @@ function App() {
                 {filteredTemplates.map(t => (
                   <div key={t.id} className="bg-white p-3 rounded shadow flex flex-col justify-between">
                     <div className="flex justify-between items-start">
-                      <div><h3 className="font-bold">{t.name}</h3><p className="text-sm text-gray-600 mt-1 whitespace-pre-wrap">{t.text}</p></div>
+                      <div><h3 className="font-bold">{t.name}</h3><p className="text-sm text-gray-600 mt-1 whitespace-pre-wrap">{stripHtml(t.text)}</p></div>
                       <div className="flex gap-2"><button onClick={() => openEditTemplate(t)} className="text-blue-500 text-sm font-medium">✏️</button><button onClick={() => handleDeleteTemplate(t.id)} className="text-red-500 text-sm font-medium">Удалить</button></div>
                     </div>
                   </div>
@@ -1791,7 +1799,10 @@ function App() {
       <Modal isOpen={!!editingTemplate && !!editTemplateData} onClose={closeEditTemplate} title={`Редактирование: ${editingTemplate?.name}`} maxWidth="max-w-2xl">
         <form id="editTemplateForm" onSubmit={handleUpdateTemplate} className="flex flex-col gap-4">
           <input placeholder="Название" className="p-2.5 border rounded-lg outline-none focus:ring-2 focus:ring-blue-500" value={editTemplateData?.name || ''} onChange={e => setEditTemplateData({...editTemplateData, name: e.target.value})} required />
-          <textarea placeholder="Текст" className="p-2.5 border rounded-lg h-32 outline-none focus:ring-2 focus:ring-blue-500" value={editTemplateData?.text || ''} onChange={e => setEditTemplateData({...editTemplateData, text: e.target.value})} />
+          <div>
+            <label className="block text-sm font-bold text-gray-700 mb-1">Текст шаблона</label>
+            <RichTextEditor value={editTemplateData?.text || ''} onChange={text => setEditTemplateData(prev => ({ ...prev, text }))} />
+          </div>
           <div className="flex gap-4">
             <select className="p-2.5 border rounded-lg flex-1 outline-none focus:ring-2 focus:ring-blue-500" value={editTemplateData?.attach_mode || 'append'} onChange={e => setEditTemplateData({...editTemplateData, attach_mode: e.target.value})}><option value="append">В конец</option><option value="prepend">В начало</option><option value="standalone">Отдельное</option></select>
             <select className="p-2.5 border rounded-lg flex-1 outline-none focus:ring-2 focus:ring-blue-500" value={editTemplateData?.folder_id || ''} onChange={e => setEditTemplateData({...editTemplateData, folder_id: e.target.value})}><option value="">-- Без папки --</option>{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select>

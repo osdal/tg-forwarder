@@ -150,7 +150,9 @@ def build_inline_keyboard(buttons_json: list | None) -> InlineKeyboardMarkup | N
     return InlineKeyboardMarkup(inline_keyboard=keyboard) if keyboard else None
 
 async def send_separate_template(chat_id: int, template: Template):
-    text = template.text or ""
+    # Текст шаблона теперь может быть HTML из редактора — приводим к тому же
+    # подмножеству тегов, что и текст поста, иначе Telegram отклонит <p>.
+    text = to_telegram_html(template.text or "")
     media_json = template.media_json or []
     reply_markup = build_inline_keyboard(template.buttons_json)
     
