@@ -11,7 +11,7 @@ from telethon.sessions import StringSession
 
 from shared.config import get_settings
 from shared.db import SessionLocal
-from shared.models import Post, PostMedia, PostStatus, Source, AppSettings, PostTemplate
+from shared.models import Post, PostMedia, PostStatus, Source, AppSettings, PostTemplate, Template
 from shared.storage import save_telethon_media
 from shared.telegram_utils import detect_media_type_from_telethon
 from shared.publisher import publish_post_to_channel
@@ -90,7 +90,7 @@ async def save_messages_as_post(source: Source, messages: list, grouped_id: int 
     # Применяем цепочку
     original_text = first.message or ""
     log.info("   🧠 Применяю цепочку шагов (pipeline)...")
-    new_text, new_media = apply_pipeline(original_text, source.pipeline_json, api_key=gemini_key)
+    new_text, new_media, new_templates = apply_pipeline(original_text, source.pipeline_json, api_key=gemini_key)
 
     async with SessionLocal() as session:
         # Сохраняем пост с уже обработанным текстом
@@ -116,13 +116,36 @@ async def save_messages_as_post(source: Source, messages: list, grouped_id: int 
             next_order = len(stored_media) + new_media.index(m)
             session.add(PostMedia(post_id=post.id, minio_key=m["key"], media_type=m["type"], order=next_order, is_user_added=True))
         
+        # ШАБЛОНЫ, ВЫБРАННЫЕ ЦЕПОЧКОЙ (шаг «Прикрепить шаблон»)
+        position = 0
+        if source.auto_publish and source.auto_template_id:
+            log.info("   📎 Прикрепляю авто-шаблон id=%s", source.auto_template_id)
+            session.add(PostTemplate(post_id=post.id, template_id=source.auto_template_id, position=0, mode="append"))
+            position = 1
+
+        if new_templates:
+            wanted_ids = [t["template_id"] for t in new_templates]
+            valid_ids = set((await session.execute(
+                select(Template.id).where(Template.id.in_(wanted_ids))
+            )).scalars().all())
+            attached_ids = {source.auto_template_id} if (source.auto_publish and source.auto_template_id) else set()
+            for item in new_templates:
+                tid = item["template_id"]
+                if tid not in valid_ids:
+                    log.warning("   ⚠️ Шаблон id=%s из цепочки не найден, пропускаю", tid)
+                    continue
+                if tid in attached_ids:
+                    log.info("   📎 Шаблон id=%s уже прикреплён, пропускаю", tid)
+                    continue
+                log.info("   📎 Цепочка прикрепляет шаблон id=%s (mode=%s)", tid, item["mode"])
+                session.add(PostTemplate(post_id=post.id, template_id=tid, position=position, mode=item["mode"]))
+                attached_ids.add(tid)
+                position += 1
+
         # АВТО-ПУБЛИКАЦИЯ
         if source.auto_publish:
             log.info("   🤖 Включена авто-публикация для источника @%s", source.username)
-            if source.auto_template_id:
-                log.info("   📎 Прикрепляю авто-шаблон id=%s", source.auto_template_id)
-                session.add(PostTemplate(post_id=post.id, template_id=source.auto_template_id, position=0, mode="append"))
-        
+
         await session.commit()
         await session.refresh(post)
         

@@ -62,6 +62,7 @@ const STEP_TYPES = [
   { value: 'translate', label: '🇷🇺 Перевод' },
   { value: 'generate_text', label: '✨ Написать с ИИ' },
   { value: 'generate_image', label: '🎨 Сгенерировать картинку' },
+  { value: 'attach_template', label: '📎 Прикрепить шаблон' },
   { value: 'condition', label: '🔀 Условие' },
 ];
 
@@ -70,6 +71,7 @@ const makePipelineStep = (type) => {
   if (type === 'rewrite') params.words = 30;
   if (type === 'generate_text') params.prompt = '';
   if (type === 'generate_image') { params.prompt = ''; params.width = 1080; params.height = 1080; }
+  if (type === 'attach_template') { params.template_id = ''; params.mode = 'append'; }
   if (type === 'condition') {
     params.needles = []; params.mode = 'any';
     params.case_sensitive = false; params.then_steps = []; params.else_steps = [];
@@ -91,7 +93,7 @@ const AddStepRow = ({ onAdd }) => {
 
 const MAX_STEP_DEPTH = 5;
 
-const StepEditor = ({ steps, onChange, depth = 0 }) => {
+const StepEditor = ({ steps, onChange, depth = 0, templates = [] }) => {
   const replaceAt = (idx, step) => onChange(steps.map((s, i) => i === idx ? step : s));
   const removeAt = (idx) => onChange(steps.filter((_, i) => i !== idx));
   const moveAt = (idx, dir) => {
@@ -146,6 +148,27 @@ const StepEditor = ({ steps, onChange, depth = 0 }) => {
               </div>
             )}
 
+            {step.type === 'attach_template' && (
+              <div className="ml-10 mt-2 flex flex-col gap-2">
+                {templates.length === 0 ? (
+                  <p className="text-xs text-amber-600">Шаблонов пока нет. Создайте их во вкладке «Шаблоны».</p>
+                ) : (
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <select className="border rounded-lg p-2 text-sm flex-grow outline-none focus:ring-2 focus:ring-purple-500" value={p.template_id || ''} onChange={e => setParam(idx, 'template_id', e.target.value ? parseInt(e.target.value) : '')}>
+                      <option value="">-- Выбрать шаблон --</option>
+                      {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                    </select>
+                    <select className="border rounded-lg p-2 text-sm outline-none focus:ring-2 focus:ring-purple-500" value={p.mode || 'append'} onChange={e => setParam(idx, 'mode', e.target.value)}>
+                      <option value="append">В конец поста</option>
+                      <option value="prepend">В начало поста</option>
+                      <option value="standalone">Отдельным сообщением</option>
+                    </select>
+                  </div>
+                )}
+                <p className="text-[11px] text-gray-400">Шаблон прикрепится к посту, если выполнение дойдёт до этого шага — удобно внутри веток условия.</p>
+              </div>
+            )}
+
             {step.type === 'condition' && (
               <div className="ml-10 mt-3 flex flex-col gap-3">
                 <div className="flex flex-col gap-2">
@@ -166,11 +189,11 @@ const StepEditor = ({ steps, onChange, depth = 0 }) => {
 
                 <div className="bg-purple-50 p-3 rounded-lg">
                   <div className="text-xs font-bold text-purple-800 mb-2">✅ Если совпало</div>
-                  <StepEditor steps={p.then_steps || []} onChange={next => setParam(idx, 'then_steps', next)} depth={depth + 1} />
+                  <StepEditor steps={p.then_steps || []} onChange={next => setParam(idx, 'then_steps', next)} depth={depth + 1} templates={templates} />
                 </div>
                 <div className="bg-gray-50 p-3 rounded-lg">
                   <div className="text-xs font-bold text-gray-700 mb-2">➡️ Иначе</div>
-                  <StepEditor steps={p.else_steps || []} onChange={next => setParam(idx, 'else_steps', next)} depth={depth + 1} />
+                  <StepEditor steps={p.else_steps || []} onChange={next => setParam(idx, 'else_steps', next)} depth={depth + 1} templates={templates} />
                 </div>
               </div>
             )}
@@ -1756,7 +1779,7 @@ function App() {
         <div className="flex flex-col gap-4">
           <p className="text-sm text-gray-500 bg-gray-50 p-3 rounded-lg border">Шаги выполняются по порядку. «Условие» ищет фрагменты в текущем тексте и выбирает ветку «Если совпало» или «Иначе» — внутри веток можно добавлять шаги и новые условия (ELSE IF).</p>
 
-          <StepEditor steps={pipelineSteps} onChange={setPipelineSteps} />
+          <StepEditor steps={pipelineSteps} onChange={setPipelineSteps} templates={templates} />
 
           <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 mt-2">
             <button onClick={() => setPipelineSource(null)} className="px-6 py-2 text-gray-600 font-medium hover:bg-gray-100 rounded-lg transition">Отмена</button>

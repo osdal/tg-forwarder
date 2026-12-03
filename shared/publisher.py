@@ -252,6 +252,7 @@ async def publish_post_to_channel(post_id: int, target_id: int | None = None) ->
         base_text = post.edited_text or post.original_text or ""
         prepend_texts = []
         append_texts = []
+        separate_templates = []
         all_media_items = []
         
         for m in post.media:
@@ -264,6 +265,10 @@ async def publish_post_to_channel(post_id: int, target_id: int | None = None) ->
                 
                 current_mode = pt.mode or t.attach_mode 
                 
+                if current_mode == "standalone":
+                    separate_templates.append(t)
+                    continue
+
                 if t.text:
                     if current_mode == "prepend": prepend_texts.append(t.text)
                     elif current_mode == "append": append_texts.append(t.text)
@@ -358,6 +363,12 @@ async def publish_post_to_channel(post_id: int, target_id: int | None = None) ->
 
             for m in post.media:
                 mark_media_published(m.minio_key)
+
+            for t in separate_templates:
+                try:
+                    await send_separate_template(target.telegram_id, t)
+                except Exception as e:
+                    log.error("Не удалось отправить отдельный шаблон поста %s: %s", t.id, e)
 
             if post.source and post.source.templates:
                 for st in post.source.templates:

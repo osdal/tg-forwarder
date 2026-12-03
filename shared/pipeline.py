@@ -1,9 +1,9 @@
 import json
-import uuid
 import logging
 from shared.ai_helper import translate_html, rewrite_html, generate_html, generate_image
 from shared.text_utils import remove_links_html
 from shared.minio_client import get_minio
+import uuid
 
 log = logging.getLogger("pipeline")
 
@@ -12,30 +12,36 @@ AI_STEPS = {"translate", "rewrite", "generate_text"}
 
 
 def apply_pipeline(text: str, steps_json: str | None, api_key: str | None = None,
-                   ai_enabled: bool = True) -> tuple[str, list[dict]]:
+                   ai_enabled: bool = True) -> tuple[str, list[dict], list[dict]]:
     """
     Выполняет цепочку шагов над текстом.
-    Возвращает: (новый_текст, список_новых_медиа_файлов)
+
+    Возвращает: (новый_текст, список_новых_медиа, список_шаблонов_для_прикрепления)
+
+    Каждый шаблон — {"template_id": int, "mode": "append"|"prepend"|"standalone"}.
+    Шаблоны не прикрепляются к посту здесь: это делает вызывающий код, потому что
+    у него есть сессия БД и id поста.
     """
     if not steps_json:
-        return text or "", []
+        return text or "", [], []
 
     try:
         steps = json.loads(steps_json)
     except Exception:
         log.error("Неверный формат JSON в pipeline_json")
-        return text or "", []
+        return text or "", [], []
 
     if not isinstance(steps, list):
-        return text or "", []
+        return text or "", [], []
 
     new_media: list[dict] = []
-    result = _apply_steps(text or "", steps, api_key, ai_enabled, new_media, 0)
-    return result, new_media
+    new_templates: list[dict] = []
+    result = _apply_steps(text or "", steps, api_key, ai_enabled, new_media, new_templates, 0)
+    return result, new_media, new_templates
 
 
 def _apply_steps(text: str, steps: list, api_key, ai_enabled: bool,
-                 new_media: list[dict], depth: int) -> str:
+                 new_media: list[dict], new_templates: list[dict], depth: int) -> str:
     if depth > MAX_DEPTH:
         log.warning("[PIPELINE] Достигнута максимальная вложенность (%d)", MAX_DEPTH)
         return text
@@ -61,7 +67,10 @@ def _apply_steps(text: str, steps: list, api_key, ai_enabled: bool,
             elif step_type == "generate_text":
                 current = generate_html(current, params.get("prompt", ""), api_key=api_key)
             elif step_type == "condition":
-                current = _apply_condition(current, params, api_key, ai_enabled, new_media, depth + 1)
+                current = _apply_condition(current, params, api_key, ai_enabled,
+                                           new_media, new_templates, depth + 1)
+            elif step_type == "attach_template":
+                _attach_template(params, new_templates)
             elif step_type == "generate_image":
                 prompt = params.get("prompt", "")
                 width = params.get("width", 1080)
@@ -79,8 +88,27 @@ def _apply_steps(text: str, steps: list, api_key, ai_enabled: bool,
     return current
 
 
+def _attach_template(params: dict, new_templates: list[dict]) -> None:
+    """Запоминает шаблон, который нужно прикрепить к посту."""
+    raw_id = params.get("template_id")
+    try:
+        template_id = int(raw_id)
+    except (TypeError, ValueError):
+        log.warning("[PIPELINE] Шаг attach_template без корректного template_id: %r", raw_id)
+        return
+
+    mode = params.get("mode") or "append"
+    if mode not in ("append", "prepend", "standalone"):
+        mode = "append"
+
+    item = {"template_id": template_id, "mode": mode}
+    if item not in new_templates:
+        new_templates.append(item)
+    log.info("[PIPELINE] Прикрепляю шаблон id=%s (mode=%s)", template_id, mode)
+
+
 def _apply_condition(text: str, params: dict, api_key, ai_enabled: bool,
-                     new_media: list[dict], depth: int) -> str:
+                     new_media: list[dict], new_templates: list[dict], depth: int) -> str:
     """
     Условие: ищет подстроки в текущем тексте и выполняет одну из вложенных цепочек.
 
@@ -107,4 +135,4 @@ def _apply_condition(text: str, params: dict, api_key, ai_enabled: bool,
     branch = params.get(branch_key) or []
     if not isinstance(branch, list):
         return text
-    return _apply_steps(text, branch, api_key, ai_enabled, new_media, depth)
+    return _apply_steps(text, branch, api_key, ai_enabled, new_media, new_templates, depth)

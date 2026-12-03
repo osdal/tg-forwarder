@@ -155,7 +155,7 @@ async def update_source_pipeline(source_id: int, data: PipelineUpdate, _=Depends
 async def run_post_pipeline(post_id: int, x_view_as: str = Header(None), _=Depends(get_current_admin)):
     lic = get_effective_license(x_view_as)
     async with SessionLocal() as session:
-        post = (await session.execute(select(Post).where(Post.id == post_id).options(selectinload(Post.source), selectinload(Post.media)))).scalar_one_or_none()
+        post = (await session.execute(select(Post).where(Post.id == post_id).options(selectinload(Post.source), selectinload(Post.media), selectinload(Post.templates)))).scalar_one_or_none()
         if not post: raise HTTPException(status_code=404, detail="Пост не найден")
         
         app_settings = (await session.execute(select(AppSettings).where(AppSettings.id == 1))).scalar_one_or_none()
@@ -174,7 +174,7 @@ async def run_post_pipeline(post_id: int, x_view_as: str = Header(None), _=Depen
             )
         current_text = post.edited_text or post.original_text or ""
         
-        new_text, new_media = apply_pipeline(
+        new_text, new_media, new_templates = apply_pipeline(
             current_text, 
             source.pipeline_json, 
             api_key=gemini_key, 
@@ -187,9 +187,28 @@ async def run_post_pipeline(post_id: int, x_view_as: str = Header(None), _=Depen
         start_order = len(post.media)
         for i, m in enumerate(new_media):
             session.add(PostMedia(post_id=post.id, minio_key=m["key"], media_type=m["type"], order=start_order + i, is_user_added=True))
-            
+
+        attached = []
+        if new_templates:
+            wanted_ids = [t["template_id"] for t in new_templates]
+            valid_ids = set((await session.execute(
+                select(Template.id).where(Template.id.in_(wanted_ids))
+            )).scalars().all())
+            existing_ids = {pt.template_id for pt in (post.templates or [])}
+            position = len(post.templates or [])
+            for item in new_templates:
+                tid = item["template_id"]
+                if tid not in valid_ids:
+                    continue
+                if tid in existing_ids:
+                    continue
+                session.add(PostTemplate(post_id=post.id, template_id=tid, position=position, mode=item["mode"]))
+                existing_ids.add(tid)
+                attached.append(tid)
+                position += 1
+
         await session.commit()
-        return {"status": "ok"}
+        return {"status": "ok", "templates": attached}
 
 # --- УПРАВЛЕНИЕ ЛИЦЕНЗИЯМИ (ТОЛЬКО ДЛЯ OWNER) ---
 class LicenseCreate(BaseModel):
