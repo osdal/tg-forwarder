@@ -54,7 +54,8 @@ def build_caption(post: Post, media_count: int) -> str:
     preview = text[:300] + ("..." if len(text) > 300 else "")
     source = post.source.username if post.source else "?"
     edited_mark = " (изменён)" if post.edited_text else ""
-    return f"📩 <b>Новый пост</b> из @{source}\n🆔 post_id={post.id}{edited_mark}\n🖼 Медиа: {media_count}\n\n{preview}"
+    skip_mark = "\n🚫 <b>Не публиковать</b> (по цепочке)" if post.skip_publish else ""
+    return f"📩 <b>Новый пост</b> из @{source}\n🆔 post_id={post.id}{edited_mark}\n🖼 Медиа: {media_count}{skip_mark}\n\n{preview}"
 
 # --- HEARTBEAT ---
 async def heartbeat() -> None:

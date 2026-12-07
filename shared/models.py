@@ -62,6 +62,7 @@ class Post(Base):
     notified = Column(Boolean, default=False)
     buttons_json = Column(JSONB, nullable=True)
     pipeline_applied = Column(Boolean, default=False) # НОВОЕ ПОЛЕ
+    skip_publish = Column(Boolean, default=False, nullable=False) # цепочка решила не публиковать
     
     source = relationship("Source")
     media = relationship("PostMedia", back_populates="post", cascade="all, delete-orphan")

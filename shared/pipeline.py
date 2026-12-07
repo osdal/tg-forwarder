@@ -12,36 +12,41 @@ AI_STEPS = {"translate", "rewrite", "generate_text"}
 
 
 def apply_pipeline(text: str, steps_json: str | None, api_key: str | None = None,
-                   ai_enabled: bool = True) -> tuple[str, list[dict], list[dict]]:
+                   ai_enabled: bool = True) -> tuple[str, list[dict], list[dict], bool]:
     """
     Выполняет цепочку шагов над текстом.
 
-    Возвращает: (новый_текст, список_новых_медиа, список_шаблонов_для_прикрепления)
+    Возвращает: (новый_текст, список_новых_медиа, список_шаблонов, не_публиковать).
 
+    Шаг "skip_publish" (в том числе внутри ветки условия) выставляет флаг
+    "не публиковать": пост останется в очереди, авто-публикация будет пропущена.
     Каждый шаблон — {"template_id": int, "mode": "append"|"prepend"|"standalone"}.
     Шаблоны не прикрепляются к посту здесь: это делает вызывающий код, потому что
     у него есть сессия БД и id поста.
     """
     if not steps_json:
-        return text or "", [], []
+        return text or "", [], [], False
 
     try:
         steps = json.loads(steps_json)
     except Exception:
         log.error("Неверный формат JSON в pipeline_json")
-        return text or "", [], []
+        return text or "", [], [], False
 
     if not isinstance(steps, list):
-        return text or "", [], []
+        return text or "", [], [], False
 
     new_media: list[dict] = []
     new_templates: list[dict] = []
-    result = _apply_steps(text or "", steps, api_key, ai_enabled, new_media, new_templates, 0)
-    return result, new_media, new_templates
+    state = {"skip_publish": False}
+    result = _apply_steps(text or "", steps, api_key, ai_enabled,
+                          new_media, new_templates, state, 0)
+    return result, new_media, new_templates, state["skip_publish"]
 
 
 def _apply_steps(text: str, steps: list, api_key, ai_enabled: bool,
-                 new_media: list[dict], new_templates: list[dict], depth: int) -> str:
+                 new_media: list[dict], new_templates: list[dict],
+                 state: dict, depth: int) -> str:
     if depth > MAX_DEPTH:
         log.warning("[PIPELINE] Достигнута максимальная вложенность (%d)", MAX_DEPTH)
         return text
@@ -68,7 +73,10 @@ def _apply_steps(text: str, steps: list, api_key, ai_enabled: bool,
                 current = generate_html(current, params.get("prompt", ""), api_key=api_key)
             elif step_type == "condition":
                 current = _apply_condition(current, params, api_key, ai_enabled,
-                                           new_media, new_templates, depth + 1)
+                                           new_media, new_templates, state, depth + 1)
+            elif step_type == "skip_publish":
+                state["skip_publish"] = True
+                log.info("[PIPELINE] Шаг «не публиковать» сработал — пост останется в очереди")
             elif step_type == "attach_template":
                 _attach_template(params, new_templates)
             elif step_type == "generate_image":
@@ -108,7 +116,8 @@ def _attach_template(params: dict, new_templates: list[dict]) -> None:
 
 
 def _apply_condition(text: str, params: dict, api_key, ai_enabled: bool,
-                     new_media: list[dict], new_templates: list[dict], depth: int) -> str:
+                     new_media: list[dict], new_templates: list[dict],
+                     state: dict, depth: int) -> str:
     """
     Условие: ищет подстроки в текущем тексте и выполняет одну из вложенных цепочек.
 
@@ -135,4 +144,4 @@ def _apply_condition(text: str, params: dict, api_key, ai_enabled: bool,
     branch = params.get(branch_key) or []
     if not isinstance(branch, list):
         return text
-    return _apply_steps(text, branch, api_key, ai_enabled, new_media, new_templates, depth)
+    return _apply_steps(text, branch, api_key, ai_enabled, new_media, new_templates, state, depth)

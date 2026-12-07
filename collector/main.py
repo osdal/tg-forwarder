@@ -90,7 +90,7 @@ async def save_messages_as_post(source: Source, messages: list, grouped_id: int 
     # Применяем цепочку
     original_text = first.message or ""
     log.info("   🧠 Применяю цепочку шагов (pipeline)...")
-    new_text, new_media, new_templates = apply_pipeline(original_text, source.pipeline_json, api_key=gemini_key)
+    new_text, new_media, new_templates, skip_publish = apply_pipeline(original_text, source.pipeline_json, api_key=gemini_key)
 
     async with SessionLocal() as session:
         # Сохраняем пост с уже обработанным текстом
@@ -101,6 +101,7 @@ async def save_messages_as_post(source: Source, messages: list, grouped_id: int 
             original_text=first.message or None, 
             edited_text=new_text if new_text != original_text else None, # Если текст не изменился, оставляем None
             pipeline_applied=True,
+            skip_publish=skip_publish,
             status=PostStatus.NEW
         )
         session.add(post)
@@ -144,13 +145,16 @@ async def save_messages_as_post(source: Source, messages: list, grouped_id: int 
 
         # АВТО-ПУБЛИКАЦИЯ
         if source.auto_publish:
-            log.info("   🤖 Включена авто-публикация для источника @%s", source.username)
+            if skip_publish:
+                log.info("   🚫 Авто-публикация пропущена: цепочка пометила пост «не публиковать»")
+            else:
+                log.info("   🤖 Включена авто-публикация для источника @%s", source.username)
 
         await session.commit()
         await session.refresh(post)
         
-        # Если авто-публикация включена, отправляем пост в канал в фоне
-        if source.auto_publish:
+        # Если авто-публикация включена и цепочка не запретила её, отправляем пост в канал в фоне
+        if source.auto_publish and not skip_publish:
             asyncio.create_task(publish_post_to_channel(post.id))
 
         return post.id

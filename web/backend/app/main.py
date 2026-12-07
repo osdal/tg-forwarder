@@ -174,7 +174,7 @@ async def run_post_pipeline(post_id: int, x_view_as: str = Header(None), _=Depen
             )
         current_text = post.edited_text or post.original_text or ""
         
-        new_text, new_media, new_templates = apply_pipeline(
+        new_text, new_media, new_templates, skip_publish = apply_pipeline(
             current_text, 
             source.pipeline_json, 
             api_key=gemini_key, 
@@ -183,6 +183,7 @@ async def run_post_pipeline(post_id: int, x_view_as: str = Header(None), _=Depen
         
         post.edited_text = new_text
         post.pipeline_applied = True
+        post.skip_publish = skip_publish
         
         start_order = len(post.media)
         for i, m in enumerate(new_media):
@@ -208,7 +209,19 @@ async def run_post_pipeline(post_id: int, x_view_as: str = Header(None), _=Depen
                 position += 1
 
         await session.commit()
-        return {"status": "ok", "templates": attached}
+        return {"status": "ok", "templates": attached, "skip_publish": skip_publish}
+
+class SkipPublishUpdate(BaseModel):
+    skip_publish: bool
+
+@app.patch("/api/posts/{post_id}/skip-publish")
+async def set_skip_publish(post_id: int, data: SkipPublishUpdate, _=Depends(get_current_admin)):
+    async with SessionLocal() as session:
+        post = (await session.execute(select(Post).where(Post.id == post_id))).scalar_one_or_none()
+        if not post: raise HTTPException(status_code=404, detail="Пост не найден")
+        post.skip_publish = data.skip_publish
+        await session.commit()
+        return {"status": "ok", "skip_publish": post.skip_publish}
 
 # --- УПРАВЛЕНИЕ ЛИЦЕНЗИЯМИ (ТОЛЬКО ДЛЯ OWNER) ---
 class LicenseCreate(BaseModel):
@@ -846,7 +859,7 @@ async def get_posts(trash: bool = False, _=Depends(get_current_admin)):
         if trash: query = query.where(Post.status == PostStatus.DELETED).order_by(Post.deleted_at.desc())
         else: query = query.where(Post.status != PostStatus.DELETED).order_by(Post.id.desc())
         result = await session.execute(query.limit(100))
-        return [{"id": p.id, "source": p.source.username if p.source else None, "text": p.edited_text or p.original_text, "status": p.status, "created_at": p.created_at.isoformat() if p.created_at else None, "media_count": len(p.media), "media": [{"id": m.id, "type": m.media_type, "key": m.minio_key} for m in p.media], "templates": [{"id": pt.template.id, "name": pt.template.name, "mode": pt.mode or pt.template.attach_mode} for pt in p.templates], "buttons_json": p.buttons_json, "pipeline_applied": p.pipeline_applied} for p in result.scalars().all()]
+        return [{"id": p.id, "source": p.source.username if p.source else None, "text": p.edited_text or p.original_text, "status": p.status, "created_at": p.created_at.isoformat() if p.created_at else None, "media_count": len(p.media), "media": [{"id": m.id, "type": m.media_type, "key": m.minio_key} for m in p.media], "templates": [{"id": pt.template.id, "name": pt.template.name, "mode": pt.mode or pt.template.attach_mode} for pt in p.templates], "buttons_json": p.buttons_json, "pipeline_applied": p.pipeline_applied, "skip_publish": p.skip_publish} for p in result.scalars().all()]
 
 @app.post("/api/manual-post")
 async def create_manual_post(_=Depends(get_current_admin)):
@@ -868,7 +881,7 @@ async def get_single_post(post_id: int, _=Depends(get_current_admin)):
         result = await session.execute(select(Post).where(Post.id == post_id).options(selectinload(Post.source), selectinload(Post.media), selectinload(Post.templates).selectinload(PostTemplate.template)))
         p = result.scalar_one_or_none()
         if not p: raise HTTPException(status_code=404)
-        return {"id": p.id, "source": p.source.username if p.source else None, "text": p.edited_text or p.original_text, "status": p.status, "created_at": p.created_at.isoformat() if p.created_at else None, "media_count": len(p.media), "media": [{"id": m.id, "type": m.media_type, "key": m.minio_key} for m in p.media], "templates": [{"id": pt.template.id, "name": pt.template.name, "mode": pt.mode or pt.template.attach_mode} for pt in p.templates], "buttons_json": p.buttons_json, "pipeline_applied": p.pipeline_applied}
+        return {"id": p.id, "source": p.source.username if p.source else None, "text": p.edited_text or p.original_text, "status": p.status, "created_at": p.created_at.isoformat() if p.created_at else None, "media_count": len(p.media), "media": [{"id": m.id, "type": m.media_type, "key": m.minio_key} for m in p.media], "templates": [{"id": pt.template.id, "name": pt.template.name, "mode": pt.mode or pt.template.attach_mode} for pt in p.templates], "buttons_json": p.buttons_json, "pipeline_applied": p.pipeline_applied, "skip_publish": p.skip_publish}
 
 @app.post("/api/posts/{post_id}/approve")
 async def approve_post(post_id: int, _=Depends(get_current_admin)):

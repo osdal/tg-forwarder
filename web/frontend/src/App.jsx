@@ -64,6 +64,7 @@ const STEP_TYPES = [
   { value: 'generate_image', label: '🎨 Сгенерировать картинку' },
   { value: 'attach_template', label: '📎 Прикрепить шаблон' },
   { value: 'condition', label: '🔀 Условие' },
+  { value: 'skip_publish', label: '🚫 Не публиковать' },
 ];
 
 const makePipelineStep = (type) => {
@@ -166,6 +167,13 @@ const StepEditor = ({ steps, onChange, depth = 0, templates = [] }) => {
                   </div>
                 )}
                 <p className="text-[11px] text-gray-400">Шаблон прикрепится к посту, если выполнение дойдёт до этого шага — удобно внутри веток условия.</p>
+              </div>
+            )}
+
+            {step.type === 'skip_publish' && (
+              <div className="ml-10 mt-2 bg-rose-50 border border-rose-100 p-3 rounded-lg">
+                <p className="text-xs text-rose-800 font-medium">Пост останется в очереди, авто-публикация будет пропущена. Ручная публикация доступна кнопкой «Опубликовать».</p>
+                <p className="text-[11px] text-rose-500 mt-1">Поставь шаг внутри ветки «Если совпало» или «Иначе» — запрет сработает только при выполнении условия.</p>
               </div>
             )}
 
@@ -605,6 +613,25 @@ function App() {
       } catch {}
       showAlert(detail, "Ошибка", "error");
     } catch (err) { showAlert(err.message || "Ошибка сети", "Ошибка", "error"); }
+  }
+
+  const toggleSkipPublish = async () => {
+    if (!editingPost) return;
+    const next = !editingPost.skip_publish;
+    try {
+      const res = await fetchWithAuth(`/api/posts/${editingPost.id}/skip-publish`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skip_publish: next })
+      });
+      if (res.ok) {
+        setEditingPost({ ...editingPost, skip_publish: next });
+        fetchData();
+        showAlert(next ? 'Пост помечен «не публиковать»' : 'Запрет на публикацию снят', 'Успех', 'success');
+      } else {
+        showAlert(`Ошибка: ${(await res.json()).detail}`, 'Ошибка', 'error');
+      }
+    } catch (err) { showAlert(err.message || 'Ошибка сети', 'Ошибка', 'error'); }
   }
   
   const handleEmptyTrash = async () => { 
@@ -1082,7 +1109,10 @@ function App() {
                   <div className="p-4 flex-grow flex flex-col">
                     <div className="flex justify-between items-center mb-1">
                       <span className="text-sm font-medium text-gray-500">{post.source === 'manual' ? '✍️ Ручной' : `@${post.source}`}</span>
-                      <span className={`text-xs px-2 py-1 rounded-full font-bold uppercase ${getStatusColor(post.status)}`}>{post.status}</span>
+                      <div className="flex items-center gap-1">
+                        <span className={`text-xs px-2 py-1 rounded-full font-bold uppercase ${getStatusColor(post.status)}`}>{post.status}</span>
+                        {post.skip_publish && <span className="text-[10px] px-2 py-1 rounded-full font-bold bg-rose-100 text-rose-700" title="Цепочка пометила пост как «не публиковать»">🚫 Не публиковать</span>}
+                      </div>
                     </div>
                     <div className="flex items-center gap-1.5 text-[11px] text-gray-400 mb-2" title="Время поступления поста от источника">
                       <span>🕓</span>
@@ -1678,6 +1708,15 @@ function App() {
             <span className="text-gray-300">|</span>
             <span>Источник: <b className="text-gray-700">{editingPost?.source === 'manual' ? 'ручной пост' : `@${editingPost?.source || '—'}`}</b></span>
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-rose-50 border border-rose-100 p-3 rounded-lg">
+            <div>
+              <div className="text-xs font-bold text-rose-800">🚫 Не публиковать</div>
+              <p className="text-[11px] text-rose-600">Пост останется в очереди, авто-публикация пропущена. Ручная публикация доступна кнопкой «Опубликовать».</p>
+            </div>
+            <button onClick={toggleSkipPublish} className={`text-xs px-3 py-1.5 rounded font-bold transition ${editingPost?.skip_publish ? 'bg-white hover:bg-rose-100 text-rose-700 border border-rose-200' : 'bg-rose-600 hover:bg-rose-700 text-white'}`}>
+              {editingPost?.skip_publish ? 'Снять запрет' : 'Запретить'}
+            </button>
+          </div>
           <div>
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-2 gap-2">
               <label className="text-sm font-bold text-gray-700">Медиа ({editingPost?.media?.length || 0})</label>
@@ -1786,7 +1825,7 @@ function App() {
       {/* МОДАЛКА НАСТРОЙКИ ЦЕПОЧКИ */}
       <Modal isOpen={!!pipelineSource} onClose={() => setPipelineSource(null)} title={`Цепочка: ${pipelineSource?.title}`}>
         <div className="flex flex-col gap-4">
-          <p className="text-sm text-gray-500 bg-gray-50 p-3 rounded-lg border">Шаги выполняются по порядку. «Условие» ищет фрагменты в текущем тексте и выбирает ветку «Если совпало» или «Иначе» — внутри веток можно добавлять шаги и новые условия (ELSE IF).</p>
+          <p className="text-sm text-gray-500 bg-gray-50 p-3 rounded-lg border">Шаги выполняются по порядку. «Условие» ищет фрагменты в текущем тексте и выбирает ветку «Если совпало» или «Иначе» — внутри веток можно добавлять шаги и новые условия (ELSE IF). Шаг «🚫 Не публиковать» внутри ветки остановит авто-публикацию при выполнении условия.</p>
 
           <StepEditor steps={pipelineSteps} onChange={setPipelineSteps} templates={templates} />
 
