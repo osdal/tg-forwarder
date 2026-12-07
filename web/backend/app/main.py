@@ -868,7 +868,7 @@ async def get_single_post(post_id: int, _=Depends(get_current_admin)):
         result = await session.execute(select(Post).where(Post.id == post_id).options(selectinload(Post.source), selectinload(Post.media), selectinload(Post.templates).selectinload(PostTemplate.template)))
         p = result.scalar_one_or_none()
         if not p: raise HTTPException(status_code=404)
-        return {"id": p.id, "source": p.source.username if p.source else None, "text": p.edited_text or p.original_text, "status": p.status, "media_count": len(p.media), "media": [{"id": m.id, "type": m.media_type, "key": m.minio_key} for m in p.media], "templates": [{"id": pt.template.id, "name": pt.template.name, "mode": pt.mode or pt.template.attach_mode} for pt in p.templates], "buttons_json": p.buttons_json, "pipeline_applied": p.pipeline_applied}
+        return {"id": p.id, "source": p.source.username if p.source else None, "text": p.edited_text or p.original_text, "status": p.status, "created_at": p.created_at.isoformat() if p.created_at else None, "media_count": len(p.media), "media": [{"id": m.id, "type": m.media_type, "key": m.minio_key} for m in p.media], "templates": [{"id": pt.template.id, "name": pt.template.name, "mode": pt.mode or pt.template.attach_mode} for pt in p.templates], "buttons_json": p.buttons_json, "pipeline_applied": p.pipeline_applied}
 
 @app.post("/api/posts/{post_id}/approve")
 async def approve_post(post_id: int, _=Depends(get_current_admin)):

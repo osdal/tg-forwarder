@@ -1080,9 +1080,13 @@ function App() {
                     </div>
                   ) : <div className="h-24 bg-gray-100 flex items-center justify-center text-gray-400">Без медиа</div>}
                   <div className="p-4 flex-grow flex flex-col">
-                    <div className="flex justify-between items-center mb-2">
+                    <div className="flex justify-between items-center mb-1">
                       <span className="text-sm font-medium text-gray-500">{post.source === 'manual' ? '✍️ Ручной' : `@${post.source}`}</span>
                       <span className={`text-xs px-2 py-1 rounded-full font-bold uppercase ${getStatusColor(post.status)}`}>{post.status}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-gray-400 mb-2" title="Время поступления поста от источника">
+                      <span>🕓</span>
+                      <span>Пришёл {post.created_at ? fmtDateTime(post.created_at) : '—'}</span>
                     </div>
                     <p className="text-gray-700 text-sm flex-grow line-clamp-4 whitespace-pre-wrap">{post.text || 'Без текста'}</p>
                     <div className="mt-4 flex flex-col gap-2">
@@ -1669,6 +1673,11 @@ function App() {
       {/* МОДАЛКА РЕДАКТОРА ПОСТА */}
       <Modal isOpen={!!editingPost} onClose={closeEditor} title={`Пост #${editingPost?.id}`} maxWidth="max-w-3xl">
         <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 bg-gray-50 p-2.5 rounded-lg border">
+            <span>🕓 Пришёл: <b className="text-gray-700">{fmtDateTime(editingPost?.created_at)}</b></span>
+            <span className="text-gray-300">|</span>
+            <span>Источник: <b className="text-gray-700">{editingPost?.source === 'manual' ? 'ручной пост' : `@${editingPost?.source || '—'}`}</b></span>
+          </div>
           <div>
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-2 gap-2">
               <label className="text-sm font-bold text-gray-700">Медиа ({editingPost?.media?.length || 0})</label>
