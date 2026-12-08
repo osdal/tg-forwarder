@@ -1,9 +1,11 @@
 import json
 import logging
+import re
+import uuid
+
 from shared.ai_helper import translate_html, rewrite_html, generate_html, generate_image
 from shared.text_utils import remove_links_html
 from shared.minio_client import get_minio
-import uuid
 
 log = logging.getLogger("pipeline")
 
@@ -74,6 +76,12 @@ def _apply_steps(text: str, steps: list, api_key, ai_enabled: bool,
             elif step_type == "condition":
                 current = _apply_condition(current, params, api_key, ai_enabled,
                                            new_media, new_templates, state, depth + 1)
+            elif step_type == "condition_no_links":
+                current = _apply_condition_no_links(current, params, api_key, ai_enabled,
+                                                    new_media, new_templates, state, depth + 1)
+            elif step_type == "condition_empty":
+                current = _apply_condition_empty(current, params, api_key, ai_enabled,
+                                                 new_media, new_templates, state, depth + 1)
             elif step_type == "skip_publish":
                 state["skip_publish"] = True
                 log.info("[PIPELINE] Шаг «не публиковать» сработал — пост останется в очереди")
@@ -144,6 +152,45 @@ def _apply_condition(text: str, params: dict, api_key, ai_enabled: bool,
         log.info("[PIPELINE] Условие mode=%s needles=%s → %s (%d совпадений)",
                  params.get("mode", "any"), needles, "THEN" if hit else "ELSE", len(matched))
 
+    branch = params.get(branch_key) or []
+    if not isinstance(branch, list):
+        return text
+    return _apply_steps(text, branch, api_key, ai_enabled, new_media, new_templates, state, depth)
+
+
+_LINK_RE = re.compile(r"https?://\S+")
+
+
+def _apply_condition_no_links(text: str, params: dict, api_key, ai_enabled: bool,
+                              new_media: list[dict], new_templates: list[dict],
+                              state: dict, depth: int) -> str:
+    """
+    Условие «Если нет ссылок»: срабатывает THEN, когда в тексте нет http/https ссылок.
+    Иначе — ELSE. Ветки THEN/ELSE настраиваются как у обычного условия.
+    """
+    has_links = bool(_LINK_RE.search(text or ""))
+    hit = not has_links
+    branch_key = "then_steps" if hit else "else_steps"
+    log.info("[PIPELINE] Условие 'нет ссылок' → %s (ссылок=%s)",
+             "THEN" if hit else "ELSE", "есть" if has_links else "нет")
+    branch = params.get(branch_key) or []
+    if not isinstance(branch, list):
+        return text
+    return _apply_steps(text, branch, api_key, ai_enabled, new_media, new_templates, state, depth)
+
+
+def _apply_condition_empty(text: str, params: dict, api_key, ai_enabled: bool,
+                           new_media: list[dict], new_templates: list[dict],
+                           state: dict, depth: int) -> str:
+    """
+    Условие «Если ничего нет (пусто)»: срабатывает THEN, когда текст пуст
+    или состоит только из пробелов/переводов строк. Иначе — ELSE.
+    """
+    is_empty = not text or not text.strip()
+    hit = is_empty
+    branch_key = "then_steps" if hit else "else_steps"
+    log.info("[PIPELINE] Условие 'пусто' → %s (текст=%s)",
+             "THEN" if hit else "ELSE", "пусто" if hit else "не пусто")
     branch = params.get(branch_key) or []
     if not isinstance(branch, list):
         return text

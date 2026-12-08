@@ -64,6 +64,8 @@ const STEP_TYPES = [
   { value: 'generate_image', label: '🎨 Сгенерировать картинку' },
   { value: 'attach_template', label: '📎 Прикрепить шаблон' },
   { value: 'condition', label: '🔀 Условие' },
+  { value: 'condition_no_links', label: '🚫 Если нет ссылок' },
+  { value: 'condition_empty', label: '📭 Если пусто' },
   { value: 'skip_publish', label: '🚫 Не публиковать' },
 ];
 
@@ -73,9 +75,8 @@ const makePipelineStep = (type) => {
   if (type === 'generate_text') params.prompt = '';
   if (type === 'generate_image') { params.prompt = ''; params.width = 1080; params.height = 1080; }
   if (type === 'attach_template') { params.template_id = ''; params.mode = 'append'; }
-  if (type === 'condition') {
-    params.needles = []; params.mode = 'any';
-    params.case_sensitive = false; params.then_steps = []; params.else_steps = [];
+  if (type === 'condition' || type === 'condition_no_links' || type === 'condition_empty') {
+    params.then_steps = []; params.else_steps = [];
   }
   return { type, params };
 };
@@ -200,6 +201,36 @@ const StepEditor = ({ steps, onChange, depth = 0, templates = [] }) => {
                 </div>
                 <div className="bg-gray-50 p-3 rounded-lg">
                   <div className="text-xs font-bold text-gray-700 mb-2">➡️ Иначе</div>
+                  <StepEditor steps={p.else_steps || []} onChange={next => setParam(idx, 'else_steps', next)} depth={depth + 1} templates={templates} />
+                </div>
+              </div>
+            )}
+
+            {step.type === 'condition_no_links' && (
+              <div className="ml-10 mt-3 flex flex-col gap-3 bg-amber-50 border border-amber-100 p-3 rounded-lg">
+                <div className="text-xs font-bold text-amber-800 mb-1">🚫 Если в тексте нет ссылок</div>
+                <p className="text-[11px] text-amber-600">THEN — если ссылок http/https нет. ELSE — если ссылки есть.</p>
+                <div className="bg-purple-50 p-3 rounded-lg mt-2">
+                  <div className="text-xs font-bold text-purple-800 mb-2">✅ Если ссылок нет</div>
+                  <StepEditor steps={p.then_steps || []} onChange={next => setParam(idx, 'then_steps', next)} depth={depth + 1} templates={templates} />
+                </div>
+                <div className="bg-gray-50 p-3 rounded-lg mt-2">
+                  <div className="text-xs font-bold text-gray-700 mb-2">➡️ Иначе (есть ссылки)</div>
+                  <StepEditor steps={p.else_steps || []} onChange={next => setParam(idx, 'else_steps', next)} depth={depth + 1} templates={templates} />
+                </div>
+              </div>
+            )}
+
+            {step.type === 'condition_empty' && (
+              <div className="ml-10 mt-3 flex flex-col gap-3 bg-blue-50 border border-blue-100 p-3 rounded-lg">
+                <div className="text-xs font-bold text-blue-800 mb-1">📭 Если текст пуст</div>
+                <p className="text-[11px] text-blue-600">THEN — если пост пуст или только пробелы. ELSE — если есть текст.</p>
+                <div className="bg-purple-50 p-3 rounded-lg mt-2">
+                  <div className="text-xs font-bold text-purple-800 mb-2">✅ Если пусто</div>
+                  <StepEditor steps={p.then_steps || []} onChange={next => setParam(idx, 'then_steps', next)} depth={depth + 1} templates={templates} />
+                </div>
+                <div className="bg-gray-50 p-3 rounded-lg mt-2">
+                  <div className="text-xs font-bold text-gray-700 mb-2">➡️ Иначе (есть текст)</div>
                   <StepEditor steps={p.else_steps || []} onChange={next => setParam(idx, 'else_steps', next)} depth={depth + 1} templates={templates} />
                 </div>
               </div>
