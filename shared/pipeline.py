@@ -20,9 +20,9 @@ def apply_pipeline(text: str, steps_json: str | None, api_key: str | None = None
 
     Шаг "skip_publish" (в том числе внутри ветки условия) выставляет флаг
     "не публиковать": пост останется в очереди, авто-публикация будет пропущена.
-    Каждый шаблон — {"template_id": int, "mode": "append"|"prepend"|"standalone"}.
+    Каждый шаблон — {"template_id": int, "mode": "append"|"prepend"}.
     Шаблоны не прикрепляются к посту здесь: это делает вызывающий код, потому что
-    у него есть сессия БД и id поста.
+    у него есть сессия БД и id поста. Все шаблоны сливаются в одно сообщение с постом.
     """
     if not steps_json:
         return text or "", [], [], False
@@ -106,10 +106,13 @@ def _attach_template(params: dict, new_templates: list[dict]) -> None:
         return
 
     mode = params.get("mode") or "append"
-    if mode not in ("append", "prepend", "standalone"):
+    if mode not in ("append", "prepend"):
         mode = "append"
 
     item = {"template_id": template_id, "mode": mode}
+    if mode == "standalone":
+        mode = "append"
+        log.warning("[PIPELINE] Режим standalone для шаблона id=%s заменён на append (все шаблоны в одном сообщении)", template_id)
     if item not in new_templates:
         new_templates.append(item)
     log.info("[PIPELINE] Прикрепляю шаблон id=%s (mode=%s)", template_id, mode)

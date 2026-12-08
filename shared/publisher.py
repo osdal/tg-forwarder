@@ -150,80 +150,10 @@ def build_inline_keyboard(buttons_json: list | None) -> InlineKeyboardMarkup | N
     return InlineKeyboardMarkup(inline_keyboard=keyboard) if keyboard else None
 
 async def send_separate_template(chat_id: int, template: Template):
-    # Текст шаблона теперь может быть HTML из редактора — приводим к тому же
-    # подмножеству тегов, что и текст поста, иначе Telegram отклонит <p>.
-    text = to_telegram_html(template.text or "")
-    media_json = template.media_json or []
-    reply_markup = build_inline_keyboard(template.buttons_json)
-    
-    if not media_json:
-        if text or reply_markup:
-            text_parts = split_text_into_chunks(text, 4096)
-            for i, part in enumerate(text_parts):
-                rm = reply_markup if i == len(text_parts) - 1 else None
-                await bot.send_message(chat_id=chat_id, text=part, reply_markup=rm)
-        return
-
-    media_list = []
-    caption_text = text
-    remaining_text = ""
-    
-    if len(caption_text) > 1024:
-        split_idx = caption_text.rfind('\n', 0, 1024)
-        if split_idx == -1:
-            split_idx = caption_text.rfind(' ', 0, 1024)
-        if split_idx == -1:
-            split_idx = 1024
-        caption_text = caption_text[:split_idx].strip()
-        remaining_text = text[split_idx:].strip()
-
-    for i, item in enumerate(media_json):
-        data = load_media_bytes(item["key"])
-        ext = item["key"].rsplit(".", 1)[-1].lower()
-        file = BufferedInputFile(data, filename=f"media.{ext}")
-        
-        # Передаем caption сразу при создании, а не после
-        caption = caption_text if i == 0 else None
-
-        if item["type"] in ("photo", "animation"):
-            media_list.append(InputMediaPhoto(media=file, caption=caption))
-        elif item["type"] in ("video", "voice", "audio"):
-            media_list.append(InputMediaVideo(media=file, caption=caption))
-        else:
-            media_list.append(InputMediaDocument(media=file, caption=caption))
-
-    sent_messages = []
-    if len(media_list) == 1:
-        # Для одиночного медиа отправляем соответствующим методом,
-        # чтобы видео шло с превью, а не как прикреплённый документ.
-        item = media_list[0]
-        if isinstance(item, InputMediaPhoto):
-            sent = await bot.send_photo(chat_id=chat_id, photo=item.media, caption=caption_text, reply_markup=reply_markup)
-        elif isinstance(item, InputMediaVideo):
-            sent = await bot.send_video(chat_id=chat_id, video=item.media, caption=caption_text, reply_markup=reply_markup)
-        elif isinstance(item, InputMediaDocument):
-            # Анимация и документ — через send_document, чтобы сохранить файл
-            sent = await bot.send_document(chat_id=chat_id, document=item.media, caption=caption_text, reply_markup=reply_markup)
-        else:
-            sent = await bot.send_document(chat_id=chat_id, document=item.media, caption=caption_text, reply_markup=reply_markup)
-        sent_messages.append(sent)
-    else:
-        sent = await bot.send_media_group(chat_id=chat_id, media=media_list)
-        if isinstance(sent, list):
-            sent_messages.extend(sent)
-        else:
-            sent_messages.append(sent)
-            
-        if reply_markup:
-            kb_msg = await bot.send_message(chat_id=chat_id, text="👇", reply_markup=reply_markup, reply_to_message_id=sent_messages[0].message_id)
-            sent_messages.append(kb_msg)
-
-    if remaining_text:
-        text_parts = split_text_into_chunks(remaining_text, 4096)
-        for part in text_parts:
-            reply_to_id = sent_messages[0].message_id if sent_messages else None
-            sent_msg = await bot.send_message(chat_id=chat_id, text=part, reply_to_message_id=reply_to_id)
-            sent_messages.append(sent_msg)
+    # Оставлена для обратной совместимости, но более не вызывается.
+    # Все шаблоны теперь прикрепляются к главному сообщению поста (append/prepend),
+    # чтобы публикация была одним сообщением без отдельных вложенных файлов.
+    pass
 
 async def publish_post_to_channel(post_id: int, target_id: int | None = None) -> tuple[bool, str]:
     async with SessionLocal() as session:
@@ -258,31 +188,32 @@ async def publish_post_to_channel(post_id: int, target_id: int | None = None) ->
         base_text = post.edited_text or post.original_text or ""
         prepend_texts = []
         append_texts = []
-        separate_templates = []
         all_media_items = []
         
         for m in post.media:
             all_media_items.append({"key": m.minio_key, "type": m.media_type})
 
+        def _merge_template(t, mode_override=None):
+            """Сливает текст/медиа/кнопки шаблона в общие списки поста (одно сообщение)."""
+            if not t: return
+            mode = mode_override or t.attach_mode or "append"
+            if t.text:
+                if mode == "prepend": prepend_texts.append(t.text)
+                else: append_texts.append(t.text)
+            if t.media_json:
+                for tm in t.media_json:
+                    all_media_items.append({"key": tm["key"], "type": tm["type"]})
+            if t.buttons_json:
+                all_buttons.extend(t.buttons_json)
+
         if hasattr(post, 'templates') and post.templates:
             for pt in post.templates:
                 t = pt.template
-                if not t: continue
-                
-                current_mode = pt.mode or t.attach_mode 
-                
-                if current_mode == "standalone":
-                    separate_templates.append(t)
-                    continue
+                _merge_template(t, pt.mode or t.attach_mode)
 
-                if t.text:
-                    if current_mode == "prepend": prepend_texts.append(t.text)
-                    elif current_mode == "append": append_texts.append(t.text)
-                if t.media_json:
-                    for tm in t.media_json:
-                        all_media_items.append({"key": tm["key"], "type": tm["type"]})
-                if t.buttons_json:
-                    all_buttons.extend(t.buttons_json)
+        if post.source and post.source.templates:
+            for st in post.source.templates:
+                _merge_template(st.template)
 
         reply_markup = build_inline_keyboard(all_buttons)
 
@@ -379,20 +310,6 @@ async def publish_post_to_channel(post_id: int, target_id: int | None = None) ->
 
             for m in post.media:
                 mark_media_published(m.minio_key)
-
-            for t in separate_templates:
-                try:
-                    await send_separate_template(target.telegram_id, t)
-                except Exception as e:
-                    log.error("Не удалось отправить отдельный шаблон поста %s: %s", t.id, e)
-
-            if post.source and post.source.templates:
-                for st in post.source.templates:
-                    if st.template:
-                        try:
-                            await send_separate_template(target.telegram_id, st.template)
-                        except Exception as e:
-                            log.error("Не удалось отправить шаблон источника %s: %s", st.template.id, e)
 
             return True, ""
         except Exception as e:

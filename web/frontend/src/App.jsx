@@ -162,7 +162,6 @@ const StepEditor = ({ steps, onChange, depth = 0, templates = [] }) => {
                     <select className="border rounded-lg p-2 text-sm outline-none focus:ring-2 focus:ring-purple-500" value={p.mode || 'append'} onChange={e => setParam(idx, 'mode', e.target.value)}>
                       <option value="append">В конец поста</option>
                       <option value="prepend">В начало поста</option>
-                      <option value="standalone">Отдельным сообщением</option>
                     </select>
                   </div>
                 )}
@@ -1420,7 +1419,7 @@ function App() {
                   <label className="block text-xs font-bold text-gray-600 mb-1">Текст шаблона</label>
                   <RichTextEditor value={newTemplate.text} onChange={text => setNewTemplate(prev => ({ ...prev, text }))} />
                 </div>
-                <select className="p-2 border rounded" value={newTemplate.attach_mode} onChange={e => setNewTemplate({...newTemplate, attach_mode: e.target.value})}><option value="append">В конец</option><option value="prepend">В начало</option><option value="standalone">Отдельное</option></select>
+                <select className="p-2 border rounded" value={newTemplate.attach_mode} onChange={e => setNewTemplate({...newTemplate, attach_mode: e.target.value})}><option value="append">В конец</option><option value="prepend">В начало</option></select>
                 <select className="p-2 border rounded" value={newTemplate.folder_id} onChange={e => setNewTemplate({...newTemplate, folder_id: e.target.value})}><option value="">-- Без папки --</option>{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select>
                 <div className="border-t pt-3 mt-1"><label className="block text-xs font-bold text-gray-600 mb-1">Медиа шаблона</label><input type="file" onChange={handleUploadTemplateMedia} disabled={tplUploading} className="block w-full text-xs" /></div>
                 <button type="submit" className="bg-blue-600 text-white py-2 rounded font-bold mt-2">Создать</button>
@@ -1875,7 +1874,7 @@ function App() {
             <RichTextEditor value={editTemplateData?.text || ''} onChange={text => setEditTemplateData(prev => ({ ...prev, text }))} />
           </div>
           <div className="flex gap-4">
-            <select className="p-2.5 border rounded-lg flex-1 outline-none focus:ring-2 focus:ring-blue-500" value={editTemplateData?.attach_mode || 'append'} onChange={e => setEditTemplateData({...editTemplateData, attach_mode: e.target.value})}><option value="append">В конец</option><option value="prepend">В начало</option><option value="standalone">Отдельное</option></select>
+            <select className="p-2.5 border rounded-lg flex-1 outline-none focus:ring-2 focus:ring-blue-500" value={editTemplateData?.attach_mode || 'append'} onChange={e => setEditTemplateData({...editTemplateData, attach_mode: e.target.value})}><option value="append">В конец</option><option value="prepend">В начало</option></select>
             <select className="p-2.5 border rounded-lg flex-1 outline-none focus:ring-2 focus:ring-blue-500" value={editTemplateData?.folder_id || ''} onChange={e => setEditTemplateData({...editTemplateData, folder_id: e.target.value})}><option value="">-- Без папки --</option>{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select>
           </div>
           
