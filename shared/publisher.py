@@ -194,12 +194,18 @@ async def send_separate_template(chat_id: int, template: Template):
 
     sent_messages = []
     if len(media_list) == 1:
-        # Для одиночного медиа caption уже внутри объекта, но send_photo ждет его отдельно
-        # Поэтому мы используем прямую отправку файла
-        if isinstance(media_list[0], InputMediaPhoto):
-            sent = await bot.send_photo(chat_id=chat_id, photo=media_list[0].media, caption=caption_text, reply_markup=reply_markup)
+        # Для одиночного медиа отправляем соответствующим методом,
+        # чтобы видео шло с превью, а не как прикреплённый документ.
+        item = media_list[0]
+        if isinstance(item, InputMediaPhoto):
+            sent = await bot.send_photo(chat_id=chat_id, photo=item.media, caption=caption_text, reply_markup=reply_markup)
+        elif isinstance(item, InputMediaVideo):
+            sent = await bot.send_video(chat_id=chat_id, video=item.media, caption=caption_text, reply_markup=reply_markup)
+        elif isinstance(item, InputMediaDocument):
+            # Анимация и документ — через send_document, чтобы сохранить файл
+            sent = await bot.send_document(chat_id=chat_id, document=item.media, caption=caption_text, reply_markup=reply_markup)
         else:
-            sent = await bot.send_document(chat_id=chat_id, document=media_list[0].media, caption=caption_text, reply_markup=reply_markup)
+            sent = await bot.send_document(chat_id=chat_id, document=item.media, caption=caption_text, reply_markup=reply_markup)
         sent_messages.append(sent)
     else:
         sent = await bot.send_media_group(chat_id=chat_id, media=media_list)
@@ -310,9 +316,9 @@ async def publish_post_to_channel(post_id: int, target_id: int | None = None) ->
             # Передаем caption только для первого элемента
             caption = caption_text if i == 0 else None
 
-            if item["type"] in ("photo", "animation"):
+            if item["type"] == "photo":
                 media_list.append(InputMediaPhoto(media=file, caption=caption))
-            elif item["type"] in ("video", "voice", "audio"):
+            elif item["type"] == "video":
                 media_list.append(InputMediaVideo(media=file, caption=caption))
             else:
                 media_list.append(InputMediaDocument(media=file, caption=caption))
@@ -331,8 +337,18 @@ async def publish_post_to_channel(post_id: int, target_id: int | None = None) ->
                     sent_messages.append(sent)
             else:
                 if len(media_list) == 1:
-                    if isinstance(media_list[0], InputMediaPhoto):
+                    item = all_media_items[0]
+                    mtype = item["type"]
+                    if mtype == "photo":
                         sent = await bot.send_photo(chat_id=target.telegram_id, photo=media_list[0].media, caption=caption_text, reply_markup=reply_markup)
+                    elif mtype == "video":
+                        sent = await bot.send_video(chat_id=target.telegram_id, video=media_list[0].media, caption=caption_text, reply_markup=reply_markup)
+                    elif mtype == "animation":
+                        sent = await bot.send_animation(chat_id=target.telegram_id, animation=media_list[0].media, caption=caption_text, reply_markup=reply_markup)
+                    elif mtype == "voice":
+                        sent = await bot.send_voice(chat_id=target.telegram_id, voice=media_list[0].media, caption=caption_text, reply_markup=reply_markup)
+                    elif mtype == "audio":
+                        sent = await bot.send_audio(chat_id=target.telegram_id, audio=media_list[0].media, caption=caption_text, reply_markup=reply_markup)
                     else:
                         sent = await bot.send_document(chat_id=target.telegram_id, document=media_list[0].media, caption=caption_text, reply_markup=reply_markup)
                     sent_messages.append(sent)
