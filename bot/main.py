@@ -269,13 +269,44 @@ async def cmd_cancel(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer("❌ Действие отменено.")
 
+def _forwarded_chat(message: Message):
+    """Достаёт канал/чат из пересланного сообщения.
+
+    Telegram Bot API 7+ присылает источник пересылки в `forward_origin`;
+    старое поле `forward_from_chat` остаётся только для совместимости и часто пустое.
+    """
+    origin = getattr(message, "forward_origin", None)
+    if origin is not None:
+        origin_type = getattr(origin, "type", None)
+        if origin_type == "channel":
+            return getattr(origin, "chat", None)
+        if origin_type == "chat":
+            return getattr(origin, "sender_chat", None)
+    return getattr(message, "forward_from_chat", None)
+
+
+@dp.message(F.forward_origin)
 @dp.message(F.forward_from_chat)
 async def handle_forwarded_channel(message: Message) -> None:
-    if message.from_user.id != settings.admin_telegram_id: return
-    chat = message.forward_from_chat
-    if chat.type not in ('channel', 'supergroup'): return
+    if message.from_user and message.from_user.id != settings.admin_telegram_id:
+        return
+    origin = getattr(message, "forward_origin", None)
+    origin_type = getattr(origin, "type", None)
+    # Пересылки из личных аккаунтов не относятся к источникам — молча игнорируем.
+    if origin_type in ("user", "hidden_user"):
+        return
+    chat = _forwarded_chat(message)
+    log.info("[BOT] Пересланное сообщение: origin=%s chat=%s", origin, chat)
+    if chat is None:
+        return await message.answer(
+            "⚠️ Не удалось определить канал. Перешлите сообщение ещё раз "
+            "(пересылка должна быть именно из канала, не из личных сообщений)."
+        )
+    if chat.type not in ('channel', 'supergroup'):
+        return
     async with SessionLocal() as session:
-        if (await session.execute(select(Source).where(Source.telegram_id == chat.id))).scalar_one_or_none(): return
+        if (await session.execute(select(Source).where(Source.telegram_id == chat.id))).scalar_one_or_none():
+            return await message.answer(f"ℹ️ Канал <b>{chat.title}</b> уже есть в источниках.")
         max_sources = license_info.get("max_sources", 5)
         if max_sources != -1:
             count = await session.scalar(select(func.count(Source.id)))
