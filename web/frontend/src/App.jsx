@@ -1322,9 +1322,9 @@ function App() {
         <div className="max-w-5xl mx-auto">
           <div className="bg-white p-4 sm:p-6 rounded-lg shadow mb-8">
             <h2 className="text-xl font-bold mb-4">Добавить канал</h2>
-            <div className="bg-blue-50 text-blue-800 p-4 rounded-lg mb-4 text-sm"><p className="font-bold mb-1">💡 Как добавить приватный канал?</p><p>Перешли любое сообщение из этого канала в чат с ботом <b>@tel_forw_bot</b>.</p></div>
+            <div className="bg-blue-50 text-blue-800 p-4 rounded-lg mb-4 text-sm"><p className="font-bold mb-1">💡 Как добавить приватный канал?</p><p>Перешли любое сообщение из этого канала в чат с ботом <b>@tel_forw_bot</b> или вставьте сюда пригласительную ссылку вида <b>https://t.me/+...</b> — аккаунт-сборщик должен состоять в канале.</p></div>
             <form onSubmit={handleAddSource} className="flex flex-col sm:flex-row gap-2">
-              <input type="text" placeholder="@channel_name или -100..." className="w-full sm:flex-grow p-3 border rounded-lg outline-none" value={newSourceInput} onChange={e => setNewSourceInput(e.target.value)} disabled={addingSource || sourcesLimitReached} />
+              <input type="text" placeholder="@channel_name, https://t.me/+... или -100..." className="w-full sm:flex-grow p-3 border rounded-lg outline-none" value={newSourceInput} onChange={e => setNewSourceInput(e.target.value)} disabled={addingSource || sourcesLimitReached} />
               <button type="submit" disabled={addingSource || sourcesLimitReached} className="w-full sm:w-auto bg-blue-600 text-white px-6 py-3 rounded-lg font-bold disabled:opacity-50">Добавить</button>
             </form>
             {sourcesLimitReached && <p className="text-red-500 text-sm mt-2 font-medium">Достигнут лимит источников для тарифа '{license?.plan}' ({maxSources}).</p>}
