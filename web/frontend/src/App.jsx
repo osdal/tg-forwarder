@@ -402,6 +402,15 @@ function App() {
     return res
   }
 
+  const readError = async (res) => {
+    try {
+      const data = await res.json();
+      return data.detail || data.message || `Ошибка ${res.status}`;
+    } catch {
+      return `Ошибка ${res.status}`;
+    }
+  }
+
   const fetchData = async () => {
     if (!token) return
     try {
@@ -717,7 +726,20 @@ function App() {
     try { const res = await fetchWithAuth('/api/ai/generate-image', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: libImagePrompt, width: parseInt(imageWidth), height: parseInt(imageHeight), model: imageModel, seed: imageSeed ? parseInt(imageSeed) : null }) }); if (res.ok) { setCacheBuster(Date.now()); setLibImagePrompt(""); showAlert("Сохранено!", "Успех", "success"); fetchData(); } else showAlert(`Ошибка: ${(await res.json()).detail}`, "Ошибка", "error"); } catch (err) { showAlert(err.message, "Ошибка", "error"); } finally { setLibImageGenerating(false); } 
   }
   
-  const handleUploadMedia = async (e) => { const file = e.target.files[0]; if (!file) return; setUploading(true); const formData = new FormData(); formData.append('file', file); try { await fetchWithAuth(`/api/posts/${editingPost.id}/media`, { method: 'POST', body: formData }); setCacheBuster(Date.now()); const updated = await fetchWithAuth(`/api/posts/${editingPost.id}`).then(r => r.json()); setEditingPost(updated); fetchData(); } finally { setUploading(false); e.target.value = null; } }
+  const handleUploadMedia = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    setUploading(true);
+    const formData = new FormData(); formData.append('file', file);
+    try {
+      const res = await fetchWithAuth(`/api/posts/${editingPost.id}/media`, { method: 'POST', body: formData });
+      if (!res.ok) throw new Error(await readError(res));
+      setCacheBuster(Date.now());
+      const updated = await fetchWithAuth(`/api/posts/${editingPost.id}`).then(r => r.json());
+      setEditingPost(updated); fetchData();
+    } catch (err) {
+      showAlert(`Не удалось загрузить файл: ${err.message}`, "Ошибка", "error");
+    } finally { setUploading(false); e.target.value = null; }
+  }
   
   const handleDeleteMedia = async (mediaId) => { 
     showConfirm("Удалить медиа?", async () => {
@@ -729,7 +751,19 @@ function App() {
   
   const handleAttachFromLib = async (libId) => { const res = await fetchWithAuth(`/api/posts/${editingPost.id}/media/from-library/${libId}`, { method: 'POST' }); if (!res.ok) return showAlert("Ошибка прикрепления", "Ошибка", "error"); setCacheBuster(Date.now()); const updated = await fetchWithAuth(`/api/posts/${editingPost.id}`).then(r => r.json()); setEditingPost(updated); setShowLibSelector(false); fetchData(); }
   
-  const handleUploadToLib = async (e) => { const file = e.target.files[0]; if (!file) return; setLibUploading(true); const formData = new FormData(); formData.append('file', file); try { await fetchWithAuth('/api/media-library/upload', { method: 'POST', body: formData }); setCacheBuster(Date.now()); fetchData(); } finally { setLibUploading(false); e.target.value = null; } }
+  const handleUploadToLib = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    setLibUploading(true);
+    const formData = new FormData(); formData.append('file', file);
+    try {
+      const res = await fetchWithAuth('/api/media-library/upload', { method: 'POST', body: formData });
+      if (!res.ok) throw new Error(await readError(res));
+      setCacheBuster(Date.now()); fetchData();
+      showAlert("Файл загружен в библиотеку", "Успех", "success");
+    } catch (err) {
+      showAlert(`Не удалось загрузить файл: ${err.message}`, "Ошибка", "error");
+    } finally { setLibUploading(false); e.target.value = null; }
+  }
   
   const handleDeleteFromLib = async (libId) => { 
     showConfirm("Удалить файл из библиотеки?", async () => {
@@ -757,14 +791,38 @@ function App() {
   
   const handleUpdateTemplate = async (e) => { e.preventDefault(); const cleanButtons = editTemplateData.buttons_json.filter(b => b.text && b.url); const res = await fetchWithAuth(`/api/templates/${editingTemplate.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...editTemplateData, buttons_json: cleanButtons, folder_id: editTemplateData.folder_id ? parseInt(editTemplateData.folder_id) : null }) }); if (!res.ok) return showAlert("Ошибка обновления шаблона", "Ошибка", "error"); closeEditTemplate(); fetchData(); }
   
-  const handleUploadEditTemplateMedia = async (e) => { const file = e.target.files[0]; if (!file) return; setEditTplUploading(true); const formData = new FormData(); formData.append('file', file); try { const res = await fetchWithAuth('/api/upload', { method: 'POST', body: formData }); if (res.ok) { const data = await res.json(); setEditTemplateData(prev => ({ ...prev, media_json: [...(prev.media_json || []), data] })); } } finally { setEditTplUploading(false); e.target.value = null; } }
+  const handleUploadEditTemplateMedia = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    setEditTplUploading(true);
+    const formData = new FormData(); formData.append('file', file);
+    try {
+      const res = await fetchWithAuth('/api/upload', { method: 'POST', body: formData });
+      if (!res.ok) throw new Error(await readError(res));
+      const data = await res.json();
+      setEditTemplateData(prev => ({ ...prev, media_json: [...(prev.media_json || []), data] }));
+    } catch (err) {
+      showAlert(`Не удалось загрузить файл: ${err.message}`, "Ошибка", "error");
+    } finally { setEditTplUploading(false); e.target.value = null; }
+  }
   
   const removeEditTemplateMedia = (index) => { setEditTemplateData(prev => ({ ...prev, media_json: prev.media_json.filter((_, i) => i !== index) })); }
   const addEditTemplateButton = () => { setEditTemplateData(prev => ({ ...prev, buttons_json: [...(prev.buttons_json || []), { text: "", url: "" }] })); }
   const updateEditTemplateButton = (idx, field, value) => { const nb = [...editTemplateData.buttons_json]; nb[idx][field] = value; setEditTemplateData({ ...editTemplateData, buttons_json: nb }); }
   const removeEditTemplateButton = (idx) => { setEditTemplateData(prev => ({ ...prev, buttons_json: prev.buttons_json.filter((_, i) => i !== idx) })); }
   
-  const handleUploadTemplateMedia = async (e) => { const file = e.target.files[0]; if (!file) return; setTplUploading(true); const formData = new FormData(); formData.append('file', file); try { const res = await fetchWithAuth('/api/upload', { method: 'POST', body: formData }); if (res.ok) { const data = await res.json(); setNewTemplate(prev => ({ ...prev, media_json: [...(prev.media_json || []), data] })); } } finally { setTplUploading(false); e.target.value = null; } }
+  const handleUploadTemplateMedia = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    setTplUploading(true);
+    const formData = new FormData(); formData.append('file', file);
+    try {
+      const res = await fetchWithAuth('/api/upload', { method: 'POST', body: formData });
+      if (!res.ok) throw new Error(await readError(res));
+      const data = await res.json();
+      setNewTemplate(prev => ({ ...prev, media_json: [...(prev.media_json || []), data] }));
+    } catch (err) {
+      showAlert(`Не удалось загрузить файл: ${err.message}`, "Ошибка", "error");
+    } finally { setTplUploading(false); e.target.value = null; }
+  }
   
   const removeTemplateMedia = (index) => setNewTemplate(prev => ({ ...prev, media_json: prev.media_json.filter((_, i) => i !== index) }));
   const addTemplateButton = () => setNewTemplate(prev => ({ ...prev, buttons_json: [...(prev.buttons_json || []), { text: "", url: "" }] }));

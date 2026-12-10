@@ -795,13 +795,41 @@ async def detach_source_template(source_id: int, template_id: int, _=Depends(get
         if st: await session.delete(st); await session.commit()
         return {"status": "ok"}
 
+IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif"}
+VIDEO_EXTS = {"mp4", "mov", "webm", "m4v", "mkv", "3gp"}
+
+
+def _detect_upload_type(filename: str | None, content_type: str | None) -> tuple[str, str, str]:
+    """Возвращает (расширение, media_type, content_type) для загруженного файла."""
+    ext = filename.rsplit(".", 1)[-1].lower() if filename and "." in filename else ""
+    ctype = (content_type or "").lower()
+    if ext in IMAGE_EXTS:
+        return ext, "photo", content_type or f"image/{ext}"
+    if ext in VIDEO_EXTS:
+        return ext, "video", content_type or f"video/{ext}"
+    if ctype.startswith("image/"):
+        return ext or (ctype.split("/", 1)[1].split(";")[0] or "jpg"), "photo", content_type
+    if ctype.startswith("video/"):
+        return ext or (ctype.split("/", 1)[1].split(";")[0] or "mp4"), "video", content_type
+    return "jpg", "photo", content_type or "image/jpeg"
+
+
+def _save_upload(file: UploadFile, key: str) -> str:
+    """Потоково сохраняет UploadFile в MinIO, не читая весь файл в память."""
+    file.file.seek(0)
+    return get_minio().upload_bytes(
+        key, file.file,
+        content_type=file.content_type or "application/octet-stream",
+        tags={"keep": "true"},
+    )
+
+
 @app.post("/api/upload")
 async def upload_generic_media(file: UploadFile = File(...), _=Depends(get_current_admin)):
-    data = await file.read(); ext = file.filename.split('.')[-1].lower() if file.filename and '.' in file.filename else "jpg"
-    if ext not in ("jpg", "jpeg", "png", "webp", "gif", "mp4"): ext = "jpg"
+    ext, media_type, _ctype = _detect_upload_type(file.filename, file.content_type)
     key = f"templates/{uuid.uuid4().hex[:8]}.{ext}"
-    get_minio().upload_bytes(key, data, content_type=file.content_type or "image/jpeg", tags={"keep": "true"})
-    return {"key": key, "type": "video" if ext == "mp4" else "photo"}
+    _save_upload(file, key)
+    return {"key": key, "type": media_type}
 
 @app.get("/api/media-library")
 async def get_media_library(_=Depends(get_current_admin)):
@@ -811,12 +839,11 @@ async def get_media_library(_=Depends(get_current_admin)):
 
 @app.post("/api/media-library/upload")
 async def upload_to_library(file: UploadFile = File(...), _=Depends(get_current_admin)):
-    data = await file.read(); ext = file.filename.split('.')[-1].lower() if file.filename and '.' in file.filename else "jpg"
-    if ext not in ("jpg", "jpeg", "png", "webp", "gif", "mp4"): ext = "jpg"
+    ext, media_type, _ctype = _detect_upload_type(file.filename, file.content_type)
     key = f"library/{uuid.uuid4().hex[:8]}.{ext}"
-    get_minio().upload_bytes(key, data, content_type=file.content_type or "image/jpeg", tags={"keep": "true"})
+    _save_upload(file, key)
     async with SessionLocal() as session:
-        m = MediaLibrary(minio_key=key, media_type="video" if ext=="mp4" else "photo", original_name=file.filename)
+        m = MediaLibrary(minio_key=key, media_type=media_type, original_name=file.filename)
         session.add(m); await session.commit(); return {"status": "ok", "id": m.id}
 
 @app.post("/api/posts/{post_id}/media/save-to-library/{media_id}")
@@ -956,11 +983,10 @@ async def upload_media(post_id: int, file: UploadFile = File(...), _=Depends(get
     async with SessionLocal() as session:
         post = (await session.execute(select(Post).where(Post.id == post_id).options(selectinload(Post.media)))).scalar_one_or_none()
         if not post: raise HTTPException(status_code=404)
-        data = await file.read(); ext = file.filename.split('.')[-1].lower() if file.filename and '.' in file.filename else "jpg"
-        if ext not in ("jpg", "jpeg", "png", "webp", "gif", "mp4"): ext = "jpg"
+        ext, media_type, _ctype = _detect_upload_type(file.filename, file.content_type)
         minio_key = f"user/{post_id}_{uuid.uuid4().hex[:6]}.{ext}"
-        get_minio().upload_bytes(minio_key, data, content_type=file.content_type or "image/jpeg", tags={"keep": "true"})
-        session.add(PostMedia(post_id=post.id, minio_key=minio_key, media_type="video" if ext == "mp4" else "photo", order=len(post.media), is_user_added=True))
+        _save_upload(file, minio_key)
+        session.add(PostMedia(post_id=post.id, minio_key=minio_key, media_type=media_type, order=len(post.media), is_user_added=True))
         await session.commit(); return {"status": "ok"}
 
 @app.delete("/api/media/{media_id}")
