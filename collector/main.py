@@ -57,6 +57,31 @@ async def get_active_source_ids() -> list[int]:
         result = await session.execute(select(Source).where(Source.enabled == True))
         return [s.telegram_id for s in result.scalars().all()]
 
+
+def register_source_handlers(client: TelegramClient, ids: list[int]) -> None:
+    """Переключает обработчики на актуальный список источников."""
+    client.remove_event_handler(on_new_message)
+    client.remove_event_handler(on_message_edited)
+    if ids:
+        client.add_event_handler(on_new_message, events.NewMessage(chats=ids))
+        client.add_event_handler(on_message_edited, events.MessageEdited(chats=ids))
+    log.info("👀 Слушаю каналы (ID): %s", ids)
+
+
+async def watch_sources(client: TelegramClient) -> None:
+    """Периодически перечитывает источники: новые каналы начинают собираться без рестарта."""
+    current = set(await get_active_source_ids())
+    while True:
+        await asyncio.sleep(30)
+        try:
+            ids = set(await get_active_source_ids())
+            if ids != current:
+                current = ids
+                register_source_handlers(client, sorted(ids))
+                log.info("🔄 Список источников обновлён (%d)", len(ids))
+        except Exception as e:
+            log.error("Ошибка обновления списка источников: %s", e)
+
 async def get_source_by_telegram_id(telegram_id: int) -> Source | None:
     async with SessionLocal() as session:
         result = await session.execute(select(Source).where(Source.telegram_id == telegram_id))
@@ -243,11 +268,8 @@ async def main() -> None:
     active_sources = await get_active_source_ids()
     if not active_sources:
         log.warning("⚠️ В БД нет активных источников (или все отключены). Слушаю пустоту.")
-    else:
-        log.info("👀 Слушаю каналы (ID): %s", active_sources)
-
-    client.add_event_handler(on_new_message, events.NewMessage(chats=active_sources))
-    client.add_event_handler(on_message_edited, events.MessageEdited(chats=active_sources))
+    register_source_handlers(client, active_sources)
+    asyncio.create_task(watch_sources(client))
 
     log.info("Ctrl+C для остановки")
     print()
