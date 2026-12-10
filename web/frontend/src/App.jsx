@@ -313,7 +313,7 @@ function App() {
   const [postButtons, setPostButtons] = useState([])
   
   const [showLibSelector, setShowLibSelector] = useState(false)
-  const [libTargetType, setLibTargetType] = useState<'post' | 'template'>('post')
+  const [libTargetType, setLibTargetType] = useState("post")
   const [libUploading, setLibUploading] = useState(false)
   const [refetching, setRefetching] = useState(false)
   const [cacheBuster, setCacheBuster] = useState(Date.now())
