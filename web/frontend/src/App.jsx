@@ -313,6 +313,7 @@ function App() {
   const [postButtons, setPostButtons] = useState([])
   
   const [showLibSelector, setShowLibSelector] = useState(false)
+  const [libTargetType, setLibTargetType] = useState<'post' | 'template'>('post')
   const [libUploading, setLibUploading] = useState(false)
   const [refetching, setRefetching] = useState(false)
   const [cacheBuster, setCacheBuster] = useState(Date.now())
@@ -749,7 +750,26 @@ function App() {
   
   const handleSaveToLib = async (mediaId) => { try { const res = await fetchWithAuth(`/api/posts/${editingPost.id}/media/save-to-library/${mediaId}`, { method: 'POST' }); if (res.ok) { fetchData(); showAlert("Медиа сохранено в библиотеку!", "Успех", "success"); } else showAlert(`${(await res.json()).detail}`, "Ошибка", "error"); } catch (err) { showAlert("Ошибка сети", "Ошибка", "error"); } }
   
-  const handleAttachFromLib = async (libId) => { const res = await fetchWithAuth(`/api/posts/${editingPost.id}/media/from-library/${libId}`, { method: 'POST' }); if (!res.ok) return showAlert("Ошибка прикрепления", "Ошибка", "error"); setCacheBuster(Date.now()); const updated = await fetchWithAuth(`/api/posts/${editingPost.id}`).then(r => r.json()); setEditingPost(updated); setShowLibSelector(false); fetchData(); }
+  const handleAttachFromLib = async (libId) => {
+    const item = mediaLib.find(m => m.id === libId);
+    if (!item) return;
+    if (libTargetType === 'post') {
+      const res = await fetchWithAuth(`/api/posts/${editingPost.id}/media/from-library/${libId}`, { method: 'POST' });
+      if (!res.ok) return showAlert("Ошибка прикрепления", "Ошибка", "error");
+      setCacheBuster(Date.now());
+      const updated = await fetchWithAuth(`/api/posts/${editingPost.id}`).then(r => r.json());
+      setEditingPost(updated);
+    } else {
+      const mediaItem = { key: item.key, type: item.type, name: item.original_name || item.key };
+      if (editingTemplate && editTemplateData) {
+        setEditTemplateData(prev => ({ ...prev, media_json: [...(prev.media_json || []), mediaItem] }));
+      } else {
+        setNewTemplate(prev => ({ ...prev, media_json: [...(prev.media_json || []), mediaItem] }));
+      }
+    }
+    setShowLibSelector(false);
+    fetchData();
+  }
   
   const handleUploadToLib = async (e) => {
     const file = e.target.files[0]; if (!file) return;
@@ -1511,6 +1531,7 @@ function App() {
                 <select className="p-2 border rounded" value={newTemplate.attach_mode} onChange={e => setNewTemplate({...newTemplate, attach_mode: e.target.value})}><option value="append">В конец</option><option value="prepend">В начало</option></select>
                 <select className="p-2 border rounded" value={newTemplate.folder_id} onChange={e => setNewTemplate({...newTemplate, folder_id: e.target.value})}><option value="">-- Без папки --</option>{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select>
                 <div className="border-t pt-3 mt-1"><label className="block text-xs font-bold text-gray-600 mb-1">Медиа шаблона</label><input type="file" onChange={handleUploadTemplateMedia} disabled={tplUploading} className="block w-full text-xs" /></div>
+                <button type="button" onClick={() => { setLibTargetType('template'); setShowLibSelector(true); }} className="text-xs bg-purple-100 hover:bg-purple-200 text-purple-700 px-3 py-1.5 rounded-lg font-bold transition mt-1">📁 Из библиотеки</button>
                 <button type="submit" className="bg-blue-600 text-white py-2 rounded font-bold mt-2">Создать</button>
               </form>
             </div>
@@ -1810,7 +1831,7 @@ function App() {
               <label className="text-sm font-bold text-gray-700">Медиа ({editingPost?.media?.length || 0})</label>
               <div className="flex gap-2">
                 <button onClick={() => handleRefetch(editingPost.id)} disabled={refetching} className="text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg font-bold transition disabled:opacity-50">{refetching ? '...' : '🔄 Заново'}</button>
-                <button onClick={() => setShowLibSelector(true)} className="text-xs bg-purple-100 hover:bg-purple-200 text-purple-700 px-3 py-1.5 rounded-lg font-bold transition">📁 Из библиотеки</button>
+                <button onClick={() => { setLibTargetType('post'); setShowLibSelector(true); }} className="text-xs bg-purple-100 hover:bg-purple-200 text-purple-700 px-3 py-1.5 rounded-lg font-bold transition">📁 Из библиотеки</button>
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -1925,7 +1946,7 @@ function App() {
       </Modal>
 
       {/* ОСТАЛЬНЫЕ МОДАЛКИ */}
-      <Modal isOpen={showLibSelector && !!editingPost} onClose={() => setShowLibSelector(false)} title="Выбрать из библиотеки" maxWidth="max-w-4xl">
+      <Modal isOpen={showLibSelector} onClose={() => setShowLibSelector(false)} title="Выбрать из библиотеки" maxWidth="max-w-4xl">
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
           {mediaLib.map(m => (
             <div key={m.id} onClick={() => handleAttachFromLib(m.id)} className="cursor-pointer border rounded-xl overflow-hidden hover:ring-4 hover:ring-blue-100 transition-all group relative h-32 bg-gray-100">
@@ -1978,6 +1999,7 @@ function App() {
               ))}
             </div>
             <input type="file" onChange={handleUploadEditTemplateMedia} disabled={editTplUploading} className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" />
+            <button type="button" onClick={() => { setLibTargetType('template'); setShowLibSelector(true); }} className="text-xs bg-purple-100 hover:bg-purple-200 text-purple-700 px-3 py-1.5 rounded-lg font-bold transition mt-1">📁 Из библиотеки</button>
           </div>
 
           <div className="border-t pt-4 mt-2">
