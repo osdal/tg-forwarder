@@ -1831,7 +1831,7 @@ function App() {
               <label className="text-sm font-bold text-gray-700">Медиа ({editingPost?.media?.length || 0})</label>
               <div className="flex gap-2">
                 <button onClick={() => handleRefetch(editingPost.id)} disabled={refetching} className="text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg font-bold transition disabled:opacity-50">{refetching ? '...' : '🔄 Заново'}</button>
-                <button onClick={() => { setLibTargetType('post'); setShowLibSelector(true); }} className="text-xs bg-purple-100 hover:bg-purple-200 text-purple-700 px-3 py-1.5 rounded-lg font-bold transition">📁 Из библиотеки</button>
+                <button onClick={() => setShowLibSelector(true)} className="text-xs bg-purple-100 hover:bg-purple-200 text-purple-700 px-3 py-1.5 rounded-lg font-bold transition">📁 Из библиотеки</button>
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
