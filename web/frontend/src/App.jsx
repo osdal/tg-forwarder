@@ -1272,12 +1272,15 @@ function App() {
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {mediaLib.map(m => (
-              <div key={m.id} className="bg-white rounded shadow overflow-hidden group relative h-32">
-                {m.type === 'video' ? <video src={getMediaUrl(m.key)} className="w-full h-full object-cover" controls /> : <img src={getMediaUrl(m.key)} className="w-full h-full object-cover" />}
-                <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition z-10">
-                  <button onClick={() => handleDownload(m.key, m.type)} className="bg-blue-500 text-white w-6 h-6 flex items-center justify-center rounded">📥</button>
-                  <button onClick={() => handleDeleteFromLib(m.id)} className="bg-red-500 text-white w-6 h-6 flex items-center justify-center rounded">✕</button>
+              <div key={m.id} className="bg-white rounded shadow overflow-hidden group relative flex flex-col h-48">
+                <div className="relative h-32 overflow-hidden">
+                  {m.type === 'video' ? <video src={getMediaUrl(m.key)} className="w-full h-full object-cover" controls /> : <img src={getMediaUrl(m.key)} className="w-full h-full object-cover" />}
+                  <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition z-10">
+                    <button onClick={() => handleDownload(m.key, m.type)} className="bg-blue-500 text-white w-6 h-6 flex items-center justify-center rounded">📥</button>
+                    <button onClick={() => handleDeleteFromLib(m.id)} className="bg-red-500 text-white w-6 h-6 flex items-center justify-center rounded">✕</button>
+                  </div>
                 </div>
+                <div className="px-2 py-1 text-[10px] text-gray-600 truncate leading-none" title={m.name || m.key}>{m.name || m.key}</div>
               </div>
             ))}
             {mediaLib.length === 0 && <div className="col-span-full text-center py-10 text-gray-500">Библиотека пуста</div>}
@@ -1949,11 +1952,14 @@ function App() {
       <Modal isOpen={showLibSelector} onClose={() => setShowLibSelector(false)} title="Выбрать из библиотеки" maxWidth="max-w-4xl">
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
           {mediaLib.map(m => (
-            <div key={m.id} onClick={() => handleAttachFromLib(m.id)} className="cursor-pointer border rounded-xl overflow-hidden hover:ring-4 hover:ring-blue-100 transition-all group relative h-32 bg-gray-100">
-              {m.type === 'video' ? <video src={getMediaUrl(m.key)} className="w-full h-full object-cover" controls /> : <img src={getMediaUrl(m.key)} className="w-full h-full object-cover" />}
-              <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 flex items-center justify-center transition z-0">
-                <span className="text-white opacity-0 group-hover:opacity-100 font-bold text-lg">+ Добавить</span>
+            <div key={m.id} onClick={() => handleAttachFromLib(m.id)} className="cursor-pointer border rounded-xl overflow-hidden hover:ring-4 hover:ring-blue-100 transition-all group relative flex flex-col h-48 bg-gray-100">
+              <div className="relative h-32 overflow-hidden">
+                {m.type === 'video' ? <video src={getMediaUrl(m.key)} className="w-full h-full object-cover" controls /> : <img src={getMediaUrl(m.key)} className="w-full h-full object-cover" />}
+                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 flex items-center justify-center transition z-0">
+                  <span className="text-white opacity-0 group-hover:opacity-100 font-bold text-lg">+ Добавить</span>
+                </div>
               </div>
+              <div className="px-2 py-1 text-[10px] text-gray-600 truncate leading-none" title={m.name || m.key}>{m.name || m.key}</div>
             </div>
           ))}
           {mediaLib.length === 0 && <div className="col-span-full text-center py-10 text-gray-500">Библиотека пуста</div>}
