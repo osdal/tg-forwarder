@@ -663,13 +663,16 @@ function App() {
   }, [token])
 
   useEffect(() => {
-    if (token && license?.limits?.image_gen_enabled) {
+    // При переключении «Просмотр как» лицензия обновляется позже — ждём её,
+    // чтобы не ловить 403 от /api/ai/image-models на переходном рендере.
+    const ready = viewAs === 'owner' || license?.plan !== 'owner'
+    if (token && ready && license?.limits?.image_gen_enabled) {
       fetchWithAuth('/api/ai/image-models')
         .then(r => r.json())
         .then(d => { if (d.models?.length) setImageModels(d.models); })
         .catch(() => {});
     }
-  }, [token, license]);
+  }, [token, license, viewAs]);
 
   useEffect(() => {
     window.onTelegramAuth = async (user) => {
