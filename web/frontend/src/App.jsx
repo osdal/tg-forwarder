@@ -56,6 +56,51 @@ const Modal = ({ isOpen, onClose, title, children, maxWidth = "max-w-2xl" }) => 
   );
 };
 
+// Баннер в панели: несъёмный, на всю ширину, показывается на всех вкладках
+const AdBanner = ({ campaign, preview = false }) => {
+  useEffect(() => {
+    if (preview || !campaign?.impression_url) return
+    try {
+      const key = `ad_imp_${campaign.id}_${new Date().toISOString().slice(0, 10)}`
+      if (sessionStorage.getItem(key)) return
+      sessionStorage.setItem(key, '1')
+      const img = new Image()
+      img.src = campaign.impression_url
+    } catch {}
+  }, [campaign?.id, preview])
+
+  if (!campaign) return null
+  const textColor = campaign.text_color || '#ffffff'
+  const inner = (
+    <div className="flex items-center gap-3 sm:gap-5 px-3 sm:px-6 py-3">
+      {campaign.image_url && (
+        <img src={campaign.image_url} alt="" className="hidden sm:block h-16 w-32 object-cover rounded-lg shrink-0" />
+      )}
+      <div className="flex-grow min-w-0">
+        <div className="text-[10px] uppercase tracking-wider opacity-70 mb-0.5">
+          Реклама{campaign.points_per_click > 0 ? ` · +${campaign.points_per_click} балла за клик` : ''}
+        </div>
+        <div className="font-bold text-sm sm:text-lg truncate">{campaign.title || 'Заголовок баннера'}</div>
+        {campaign.subtitle && <div className="text-[11px] sm:text-sm opacity-85 truncate">{campaign.subtitle}</div>}
+      </div>
+      <span
+        className="shrink-0 font-bold text-xs sm:text-sm px-3 sm:px-4 py-2 rounded-lg transition"
+        style={{ backgroundColor: 'rgba(255,255,255,0.18)', color: textColor }}
+      >
+        {campaign.cta_text || 'Перейти'} →
+      </span>
+    </div>
+  )
+  const cls = "block w-full mb-5 rounded-xl overflow-hidden shadow-sm border border-black/5 relative group no-underline"
+  const style = { backgroundColor: campaign.bg_color || '#1d4ed8', color: textColor }
+  if (preview) return <div className={cls} style={style}>{inner}</div>
+  return (
+    <a href={campaign.click_url} target="_blank" rel="noopener noreferrer" className={cls} style={style}>
+      {inner}
+    </a>
+  )
+}
+
 const STEP_TYPES = [
   { value: 'remove_links', label: '🧹 Очистить ссылки' },
   { value: 'rewrite', label: '🔄 Рерайт' },
@@ -260,6 +305,8 @@ const fmtDateTime = (s) => {
   return isNaN(d.getTime()) ? s : d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
+let adBannerFetchedAt = 0
+
 function App() {
   const [token, setToken] = useState(localStorage.getItem('token'))
   const [password, setPassword] = useState("")
@@ -369,6 +416,15 @@ function App() {
   const [showUpgradeModal, setShowUpgradeModal] = useState(false)
   const [upgradeFeature, setUpgradeFeature] = useState("")
 
+  // Реклама и бонусные баллы
+  const [adInfo, setAdInfo] = useState(null)
+  const [adCampaigns, setAdCampaigns] = useState([])
+  const [adForm, setAdForm] = useState(null)
+  const [adSaving, setAdSaving] = useState(false)
+  const [adUploading, setAdUploading] = useState(false)
+  const [adStats, setAdStats] = useState(null)
+  const [adStatsLoading, setAdStatsLoading] = useState(false)
+
   // Стейт для красивого Диалога
   const [dialog, setDialog] = useState({ isOpen: false, title: "", message: "", type: "info", onConfirm: null, onCancel: null });
 
@@ -412,6 +468,120 @@ function App() {
     }
   }
 
+  const fetchAdBanner = async (force = false) => {
+    if (!token) return
+    if (!force && Date.now() - adBannerFetchedAt < 5 * 60 * 1000) return
+    try {
+      const res = await fetchWithAuth('/api/ad/banner')
+      if (res.ok) { setAdInfo(await res.json()); adBannerFetchedAt = Date.now() }
+    } catch {}
+  }
+
+  const emptyAdForm = () => ({
+    id: null, name: "", title: "", subtitle: "", image_url: "", cta_text: "Перейти",
+    target_url: "", bg_color: "#1d4ed8", text_color: "#ffffff",
+    audience_plans: ["free", "starter", "pro"],
+    points_per_click: 0.5, cpc_usd: 0.10,
+    max_clicks_per_day: 2, max_clicks_total: 0,
+    is_active: false, starts_at: "", ends_at: ""
+  })
+
+  const fetchAdCampaigns = async () => {
+    try {
+      const res = await fetchWithAuth('/api/admin/ads')
+      if (res.ok) setAdCampaigns(await res.json())
+    } catch {}
+  }
+
+  const openAdEditor = (campaign = null) => {
+    if (!campaign) { setAdForm(emptyAdForm()); return }
+    setAdForm({
+      id: campaign.id,
+      name: campaign.name || "",
+      title: campaign.title || "",
+      subtitle: campaign.subtitle || "",
+      image_url: campaign.image_url || "",
+      cta_text: campaign.cta_text || "Перейти",
+      target_url: campaign.target_url || "",
+      bg_color: campaign.bg_color || "#1d4ed8",
+      text_color: campaign.text_color || "#ffffff",
+      audience_plans: campaign.audience_plans || ["free", "starter", "pro"],
+      points_per_click: campaign.points_per_click ?? 0.5,
+      cpc_usd: campaign.cpc_usd ?? 0.10,
+      max_clicks_per_day: campaign.max_clicks_per_day ?? 2,
+      max_clicks_total: campaign.max_clicks_total ?? 0,
+      is_active: !!campaign.is_active,
+      starts_at: campaign.starts_at ? campaign.starts_at.slice(0, 16) : "",
+      ends_at: campaign.ends_at ? campaign.ends_at.slice(0, 16) : ""
+    })
+  }
+
+  const handleSaveAd = async (e) => {
+    e.preventDefault()
+    if (!adForm) return
+    if (!adForm.title.trim() || !adForm.target_url.trim()) return showAlert("Заполните заголовок и ссылку баннера.", "Ошибка", "error")
+    if (!adForm.audience_plans.length) return showAlert("Выберите хотя бы один тариф для показа.", "Ошибка", "error")
+    setAdSaving(true)
+    try {
+      const payload = { ...adForm }
+      delete payload.id
+      payload.points_per_click = Number(payload.points_per_click) || 0
+      payload.cpc_usd = Number(payload.cpc_usd) || 0
+      payload.max_clicks_per_day = Number(payload.max_clicks_per_day) || 1
+      payload.max_clicks_total = Number(payload.max_clicks_total) || 0
+      payload.starts_at = payload.starts_at || null
+      payload.ends_at = payload.ends_at || null
+      const url = adForm.id ? `/api/admin/ads/${adForm.id}` : '/api/admin/ads'
+      const res = await fetchWithAuth(url, {
+        method: adForm.id ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+      if (!res.ok) return showAlert(await readError(res), "Ошибка", "error")
+      setAdForm(null)
+      await fetchAdCampaigns()
+      await fetchAdBanner(true)
+      showAlert(adForm.id ? "Баннер обновлён." : "Баннер создан.", "Готово", "success")
+    } finally { setAdSaving(false) }
+  }
+
+  const handleAdUpload = async (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setAdUploading(true)
+    try {
+      const fd = new FormData(); fd.append('file', file)
+      const res = await fetchWithAuth('/api/admin/ads/upload', { method: 'POST', body: fd })
+      if (!res.ok) return showAlert(await readError(res), "Ошибка загрузки", "error")
+      const data = await res.json()
+      setAdForm(prev => prev ? { ...prev, image_url: data.url } : prev)
+    } finally { setAdUploading(false); e.target.value = '' }
+  }
+
+  const handleToggleAd = async (campaign) => {
+    const res = await fetchWithAuth(`/api/admin/ads/${campaign.id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_active: !campaign.is_active })
+    })
+    if (res.ok) { await fetchAdCampaigns(); await fetchAdBanner(true) }
+  }
+
+  const handleDeleteAd = (campaign) => {
+    showConfirm(`Удалить баннер «${campaign.name || campaign.title}»? Статистика кликов тоже удалится.`, async () => {
+      const res = await fetchWithAuth(`/api/admin/ads/${campaign.id}`, { method: 'DELETE' })
+      if (!res.ok) return showAlert(await readError(res), "Ошибка", "error")
+      await fetchAdCampaigns(); await fetchAdBanner(true)
+    })
+  }
+
+  const openAdStats = async (campaign) => {
+    setAdStatsLoading(true); setAdStats({ campaign, by_day: [], totals: {} })
+    try {
+      const res = await fetchWithAuth(`/api/admin/ads/${campaign.id}/stats?days=30`)
+      if (res.ok) setAdStats(await res.json())
+    } finally { setAdStatsLoading(false) }
+  }
+
   const fetchData = async () => {
     if (!token) return
     try {
@@ -444,6 +614,7 @@ function App() {
         const licListRes = await fetchWithAuth('/api/admin/licenses');
         setLicenses(await licListRes.json());
       }
+      await fetchAdBanner();
     } catch (err) { console.error(err) } finally { setLoading(false) }
   }
 
@@ -460,6 +631,7 @@ function App() {
     if (token) {
       setLoading(true);
       fetchData();
+      fetchAdBanner(true);
     }
   }, [viewAs, token]);
 
@@ -467,7 +639,16 @@ function App() {
     if (activeTab === 'licenses' && viewAs !== 'owner') {
       setActiveTab('posts');
     }
+    if (activeTab === 'ads' && viewAs !== 'owner') {
+      setActiveTab('posts');
+    }
   }, [viewAs, activeTab]);
+
+  useEffect(() => {
+    if (activeTab === 'ads' && isOwner && viewAs === 'owner') {
+      fetchAdCampaigns();
+    }
+  }, [activeTab, viewAs]);
 
   useEffect(() => { 
     if (token) {
@@ -1110,6 +1291,7 @@ function App() {
           {analyticsEnabled && <button onClick={() => { setActiveTab('analytics'); setIsMobileMenuOpen(false); }} className={`w-full text-left px-4 py-3 rounded-lg font-bold text-lg ${activeTab === 'analytics' ? 'bg-green-50 text-green-700' : 'text-gray-700 hover:bg-gray-100'}`}>Аналитика</button>}
           <button onClick={() => { setActiveTab('settings'); setIsMobileMenuOpen(false); }} className={`w-full text-left px-4 py-3 rounded-lg font-bold text-lg ${activeTab === 'settings' ? 'bg-blue-50 text-blue-700' : 'text-gray-700 hover:bg-gray-100'}`}>Настройки</button>
           {isOwner && viewAs === 'owner' && <button onClick={() => { setActiveTab('licenses'); setIsMobileMenuOpen(false); }} className={`w-full text-left px-4 py-3 rounded-lg font-bold text-lg ${activeTab === 'licenses' ? 'bg-purple-50 text-purple-700' : 'text-gray-700 hover:bg-gray-100'}`}>Лицензии</button>}
+          {isOwner && viewAs === 'owner' && <button onClick={() => { setActiveTab('ads'); setIsMobileMenuOpen(false); }} className={`w-full text-left px-4 py-3 rounded-lg font-bold text-lg ${activeTab === 'ads' ? 'bg-amber-50 text-amber-700' : 'text-gray-700 hover:bg-gray-100'}`}>Реклама</button>}
         </div>
         <div className="p-4 border-t bg-gray-50">
           <button onClick={() => { localStorage.removeItem('token'); setToken(null); }} className="w-full bg-red-100 text-red-700 font-bold py-2 rounded-lg">Выйти</button>
@@ -1147,6 +1329,7 @@ function App() {
               {analyticsEnabled && <button onClick={() => setActiveTab('analytics')} className={`text-lg xl:text-xl font-bold ${activeTab === 'analytics' ? 'text-green-600' : 'text-gray-400'}`}>Аналитика</button>}
               <button onClick={() => setActiveTab('settings')} className={`text-lg xl:text-xl font-bold ${activeTab === 'settings' ? 'text-blue-600' : 'text-gray-400'}`}>Настройки</button>
               {isOwner && viewAs === 'owner' && <button onClick={() => setActiveTab('licenses')} className={`text-lg xl:text-xl font-bold ${activeTab === 'licenses' ? 'text-purple-600' : 'text-gray-400'}`}>Лицензии</button>}
+              {isOwner && viewAs === 'owner' && <button onClick={() => setActiveTab('ads')} className={`text-lg xl:text-xl font-bold ${activeTab === 'ads' ? 'text-amber-600' : 'text-gray-400'}`}>Реклама</button>}
             </div>
           </div>
         </div>
@@ -1186,7 +1369,9 @@ function App() {
           <button onClick={() => { localStorage.removeItem('token'); setToken(null); }} className="hidden md:block text-sm text-red-500 hover:underline ml-auto xl:ml-0">Выйти</button>
         </div>
       </div>
-      
+
+      {adInfo?.campaign && <AdBanner campaign={adInfo.campaign} />}
+
       {activeTab === 'posts' && (
         <div className="flex flex-col lg:flex-row gap-6">
           <div className="w-full lg:w-1/4 bg-white p-4 rounded shadow h-fit flex flex-col gap-4">
@@ -1307,6 +1492,26 @@ function App() {
               {geminiStatus && <div className={`p-3 rounded text-sm ${geminiStatus.type === 'success' ? 'bg-green-50 text-green-800 border border-green-200' : 'bg-red-50 text-red-800 border border-red-200'}`}>{geminiStatus.type === 'success' ? '✅ ' : '❌ '} {geminiStatus.msg}</div>}
             </div>
           </div>
+
+          {adInfo?.points && (
+            <div className="bg-white p-6 rounded-lg shadow mb-8">
+              <h2 className="text-xl font-bold mb-2">🎁 Бонусы за клики по рекламе</h2>
+              <div className="flex items-baseline gap-2 mb-3">
+                <span className="text-3xl font-bold text-amber-600">{adInfo.points.balance}</span>
+                <span className="text-gray-500 text-sm">баллов ≈ ${adInfo.points.value_usd} скидки</span>
+              </div>
+              <p className="text-sm text-gray-500 mb-2">
+                1 балл = ${adInfo.points.point_value_usd}. Клик по рекламному баннеру в панели даёт 0.5 балла,
+                но не больше 2 кликов в день по одной рекламе. Дневной лимит — {adInfo.points.daily_cap} баллов.
+              </p>
+              <p className="text-sm text-gray-500">
+                Баллы действуют {adInfo.points.ttl_days} дней. Скидка до {adInfo.points.max_discount_pct}% стоимости тарифа,
+                минимум к оплате $1. Для применения напишите в{' '}
+                <a href="https://t.me/osdal" target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline font-medium">Telegram</a>{' '}
+                до оплаты апгрейда.
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -1369,6 +1574,71 @@ function App() {
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'ads' && isOwner && viewAs === 'owner' && (
+        <div>
+          <div className="bg-white p-4 sm:p-6 rounded-lg shadow mb-6">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+              <div>
+                <h2 className="text-xl font-bold">Рекламные баннеры в панели</h2>
+                <p className="text-sm text-gray-500 mt-1 max-w-2xl">
+                  Баннер виден тарифам Free, Starter и Pro на всех вкладках, поверх контента. Business ваш баннер не видит.
+                  Клик засчитывается один раз в сутки на инстанс; за клик клиенту начисляются бонусные баллы.
+                </p>
+              </div>
+              <button onClick={() => openAdEditor()} className="w-full sm:w-auto bg-amber-500 hover:bg-amber-600 text-white px-5 py-2.5 rounded-lg font-bold shadow transition">+ Создать баннер</button>
+            </div>
+            <div className="mt-4 grid sm:grid-cols-3 gap-3 text-xs">
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-800"><b>1 балл = $0.10</b><br />скидка при апгрейде</div>
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-800"><b>2 клика в день</b><br />на одну кампанию с инстанса</div>
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-800"><b>10 баллов в день</b><br />общий лимит на инстанс</div>
+            </div>
+            <div className="mt-3 text-xs text-gray-500">
+              Проверить внешний вид: переключите «Просмотр как» → Free на панели инструментов. Баннер появится над содержимым вкладки.
+            </div>
+          </div>
+
+          <div className="bg-white rounded-lg shadow overflow-x-auto">
+            <table className="w-full text-left min-w-[900px]">
+              <thead><tr className="bg-gray-50 text-sm">
+                <th className="p-4">Баннер</th>
+                <th className="p-4 text-center">Тарифы</th>
+                <th className="p-4 text-center">Показы</th>
+                <th className="p-4 text-center">Клики</th>
+                <th className="p-4 text-center">CTR</th>
+                <th className="p-4 text-center">Баллы</th>
+                <th className="p-4 text-center">Статус</th>
+                <th className="p-4 text-right">Действия</th>
+              </tr></thead>
+              <tbody>
+                {adCampaigns.map(c => (
+                  <tr key={c.id} className="border-b last:border-0 hover:bg-gray-50 text-sm align-top">
+                    <td className="p-4">
+                      <div className="font-bold">{c.name || c.title}</div>
+                      <div className="text-xs text-gray-500 max-w-[260px] truncate" title={c.title}>{c.title}</div>
+                      <div className="text-[11px] text-gray-400 truncate max-w-[260px]" title={c.target_url}>{c.target_url}</div>
+                    </td>
+                    <td className="p-4 text-center text-xs uppercase font-bold text-indigo-600">{(c.audience_plans || []).join(', ')}</td>
+                    <td className="p-4 text-center">{c.impressions_unique || 0}</td>
+                    <td className="p-4 text-center">{c.clicks_unique || 0}</td>
+                    <td className="p-4 text-center">{c.ctr || 0}%</td>
+                    <td className="p-4 text-center">{c.points_awarded || 0}</td>
+                    <td className="p-4 text-center">
+                      <button onClick={() => handleToggleAd(c)} className={`px-2.5 py-1 rounded-full text-xs font-bold ${c.is_active ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-600'}`}>{c.is_active ? 'Включён' : 'Выключен'}</button>
+                    </td>
+                    <td className="p-4 text-right whitespace-nowrap">
+                      <button onClick={() => openAdEditor(c)} className="text-blue-600 hover:underline mr-3">Изменить</button>
+                      <button onClick={() => openAdStats(c)} className="text-indigo-600 hover:underline mr-3">Статистика</button>
+                      <button onClick={() => handleDeleteAd(c)} className="text-red-500 hover:underline">Удалить</button>
+                    </td>
+                  </tr>
+                ))}
+                {adCampaigns.length === 0 && <tr><td colSpan="8" className="p-10 text-center text-gray-500">Баннеров пока нет. Создайте первый — он появится у тарифов Free / Starter / Pro.</td></tr>}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
@@ -1946,6 +2216,144 @@ function App() {
             <button onClick={savePipeline} disabled={savingPipeline} className="px-6 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-bold shadow transition disabled:opacity-50">{savingPipeline ? 'Сохранение...' : 'Сохранить цепочку'}</button>
           </div>
         </div>
+      </Modal>
+
+      {/* РЕКЛАМА: РЕДАКТОР И СТАТИСТИКА */}
+      <Modal isOpen={!!adForm} onClose={() => setAdForm(null)} title={adForm?.id ? 'Редактирование баннера' : 'Новый баннер'} maxWidth="max-w-3xl">
+        {adForm && (
+          <form onSubmit={handleSaveAd} className="flex flex-col gap-4">
+            <div className="grid sm:grid-cols-2 gap-3">
+              <label className="text-xs font-bold text-gray-600">Название (внутреннее)
+                <input className="mt-1 w-full p-2.5 border rounded-lg outline-none focus:ring-2 focus:ring-amber-400" value={adForm.name} onChange={e => setAdForm({ ...adForm, name: e.target.value })} placeholder="Например: Апгрейд на Pro" />
+              </label>
+              <label className="text-xs font-bold text-gray-600">Заголовок баннера *
+                <input required className="mt-1 w-full p-2.5 border rounded-lg outline-none focus:ring-2 focus:ring-amber-400" value={adForm.title} onChange={e => setAdForm({ ...adForm, title: e.target.value })} placeholder="Pro — 50 источников и картинки" />
+              </label>
+              <label className="text-xs font-bold text-gray-600 sm:col-span-2">Подзаголовок
+                <input className="mt-1 w-full p-2.5 border rounded-lg outline-none focus:ring-2 focus:ring-amber-400" value={adForm.subtitle} onChange={e => setAdForm({ ...adForm, subtitle: e.target.value })} placeholder="$15/мес · без ограничений на медиа" />
+              </label>
+              <label className="text-xs font-bold text-gray-600 sm:col-span-2">Ссылка (куда ведёт клик) *
+                <input required className="mt-1 w-full p-2.5 border rounded-lg outline-none focus:ring-2 focus:ring-amber-400" value={adForm.target_url} onChange={e => setAdForm({ ...adForm, target_url: e.target.value })} placeholder="https://t.me/osdal?text=..." />
+              </label>
+              <label className="text-xs font-bold text-gray-600">Текст кнопки
+                <input className="mt-1 w-full p-2.5 border rounded-lg outline-none focus:ring-2 focus:ring-amber-400" value={adForm.cta_text} onChange={e => setAdForm({ ...adForm, cta_text: e.target.value })} />
+              </label>
+              <label className="text-xs font-bold text-gray-600">Картинка (URL)
+                <input className="mt-1 w-full p-2.5 border rounded-lg outline-none focus:ring-2 focus:ring-amber-400" value={adForm.image_url || ''} onChange={e => setAdForm({ ...adForm, image_url: e.target.value })} placeholder="https://..." />
+              </label>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 items-center">
+              <input type="file" accept="image/*" onChange={handleAdUpload} disabled={adUploading} className="block w-full text-xs text-gray-500 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-amber-50 file:text-amber-700 hover:file:bg-amber-100" />
+              {adUploading && <span className="text-xs text-gray-500">Загрузка...</span>}
+              <span className="text-[11px] text-gray-400">Рекомендуемый размер 1600×200</span>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <label className="text-xs font-bold text-gray-600">Цвет фона
+                <input type="color" className="mt-1 block h-10 w-full border rounded-lg cursor-pointer" value={adForm.bg_color || '#1d4ed8'} onChange={e => setAdForm({ ...adForm, bg_color: e.target.value })} />
+              </label>
+              <label className="text-xs font-bold text-gray-600">Цвет текста
+                <input type="color" className="mt-1 block h-10 w-full border rounded-lg cursor-pointer" value={adForm.text_color || '#ffffff'} onChange={e => setAdForm({ ...adForm, text_color: e.target.value })} />
+              </label>
+            </div>
+
+            <div>
+              <div className="text-xs font-bold text-gray-600 mb-2">Кому показывать</div>
+              <div className="flex flex-wrap gap-4">
+                {['free', 'starter', 'pro', 'business'].map(plan => (
+                  <label key={plan} className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" className="w-4 h-4 accent-amber-500" checked={adForm.audience_plans.includes(plan)} onChange={e => {
+                      const next = e.target.checked ? [...adForm.audience_plans, plan] : adForm.audience_plans.filter(p => p !== plan)
+                      setAdForm({ ...adForm, audience_plans: next })
+                    }} />
+                    <span className="uppercase text-xs font-bold text-gray-700">{plan}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <label className="text-xs font-bold text-gray-600">Баллов за клик
+                <input type="number" step="0.1" min="0" className="mt-1 w-full p-2.5 border rounded-lg" value={adForm.points_per_click} onChange={e => setAdForm({ ...adForm, points_per_click: e.target.value })} />
+              </label>
+              <label className="text-xs font-bold text-gray-600">CPC, $
+                <input type="number" step="0.01" min="0" className="mt-1 w-full p-2.5 border rounded-lg" value={adForm.cpc_usd} onChange={e => setAdForm({ ...adForm, cpc_usd: e.target.value })} />
+              </label>
+              <label className="text-xs font-bold text-gray-600">Кликов/день
+                <input type="number" min="1" className="mt-1 w-full p-2.5 border rounded-lg" value={adForm.max_clicks_per_day} onChange={e => setAdForm({ ...adForm, max_clicks_per_day: e.target.value })} />
+              </label>
+              <label className="text-xs font-bold text-gray-600">Всего кликов
+                <input type="number" min="0" className="mt-1 w-full p-2.5 border rounded-lg" value={adForm.max_clicks_total} onChange={e => setAdForm({ ...adForm, max_clicks_total: e.target.value })} />
+              </label>
+            </div>
+            <div className="text-[11px] text-gray-400 -mt-2">«Всего кликов» = 0 — без общего лимита.</div>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <label className="text-xs font-bold text-gray-600">Начало (UTC)
+                <input type="datetime-local" className="mt-1 w-full p-2.5 border rounded-lg" value={adForm.starts_at || ''} onChange={e => setAdForm({ ...adForm, starts_at: e.target.value })} />
+              </label>
+              <label className="text-xs font-bold text-gray-600">Конец (UTC)
+                <input type="datetime-local" className="mt-1 w-full p-2.5 border rounded-lg" value={adForm.ends_at || ''} onChange={e => setAdForm({ ...adForm, ends_at: e.target.value })} />
+              </label>
+            </div>
+
+            <label className="flex items-center gap-2 text-sm font-bold text-gray-700">
+              <input type="checkbox" className="w-4 h-4 accent-amber-500" checked={!!adForm.is_active} onChange={e => setAdForm({ ...adForm, is_active: e.target.checked })} />
+              Включён — показывать сразу
+            </label>
+
+            <div className="border rounded-lg p-3 bg-gray-50">
+              <div className="text-xs font-bold text-gray-500 mb-2">Предпросмотр</div>
+              <AdBanner campaign={adForm} preview />
+            </div>
+
+            <div className="flex gap-2 border-t pt-4">
+              <button type="submit" disabled={adSaving} className="flex-grow bg-amber-500 hover:bg-amber-600 text-white py-2.5 rounded-lg font-bold disabled:opacity-50">{adSaving ? 'Сохранение...' : 'Сохранить'}</button>
+              <button type="button" onClick={() => setAdForm(null)} className="px-5 py-2.5 bg-white border rounded-lg font-bold text-gray-700 hover:bg-gray-50">Отмена</button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <Modal isOpen={!!adStats} onClose={() => setAdStats(null)} title={`Статистика: ${adStats?.campaign?.name || adStats?.campaign?.title || ''}`} maxWidth="max-w-3xl">
+        {adStats && (
+          <div className="flex flex-col gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {[
+                ['Показы', adStats.totals?.impressions ?? 0],
+                ['Клики', adStats.totals?.clicks ?? 0],
+                ['Баллы', adStats.totals?.points ?? 0],
+                ['Расход, $', adStats.totals?.cost_usd ?? 0],
+              ].map(([label, value]) => (
+                <div key={label} className="bg-gray-50 border rounded-lg p-3 text-center">
+                  <div className="text-xl font-bold text-gray-800">{value}</div>
+                  <div className="text-[11px] text-gray-500 uppercase font-bold">{label}</div>
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-gray-500">Уникальные показы и клики: один инстанс учитывается один раз в сутки на кампанию. Расход — справочно (CPC × клики); списание с баланса появится на этапе сети Business.</p>
+            {adStatsLoading ? <div className="text-center py-6 text-gray-500">Загрузка...</div> : (
+              <div className="border rounded-lg overflow-x-auto">
+                <table className="w-full text-sm min-w-[420px]">
+                  <thead><tr className="bg-gray-50"><th className="p-2 text-left">Дата</th><th className="p-2 text-center">Показы</th><th className="p-2 text-center">Клики</th><th className="p-2 text-center">Баллы</th><th className="p-2 text-center">Расход</th></tr></thead>
+                  <tbody>
+                    {(adStats.by_day || []).map(row => (
+                      <tr key={row.date} className="border-t">
+                        <td className="p-2">{row.date}</td>
+                        <td className="p-2 text-center">{row.impressions}</td>
+                        <td className="p-2 text-center">{row.clicks}</td>
+                        <td className="p-2 text-center">{row.points}</td>
+                        <td className="p-2 text-center">${row.cost_usd}</td>
+                      </tr>
+                    ))}
+                    {(!adStats.by_day || adStats.by_day.length === 0) && <tr><td colSpan="5" className="p-6 text-center text-gray-500">Пока нет данных: баннер ещё не показывался или выключен.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
 
       {/* ОСТАЛЬНЫЕ МОДАЛКИ */}

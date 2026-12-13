@@ -2,6 +2,8 @@
 tg-forwarder.duckdns.org {
     reverse_proxy /api/* localhost:8000
     reverse_proxy /r/* localhost:8000
+    reverse_proxy /a/* localhost:8000
+    reverse_proxy /i/* localhost:8000
     reverse_proxy localhost:8080
 }
 

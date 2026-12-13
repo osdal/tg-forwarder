@@ -19,7 +19,7 @@ logging.getLogger("publisher").setLevel(logging.INFO)
 from fastapi import FastAPI, HTTPException, File, UploadFile, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import select, func, case, update, delete
 from sqlalchemy.orm import selectinload
@@ -29,10 +29,10 @@ from telethon.tl.types import Channel
 
 import aiohttp
 
-from shared.config import get_settings, license_info, LicenseInfo, DEFAULT_PLANS
+from shared.config import get_settings, license_info, LicenseInfo, DEFAULT_PLANS, parse_license
 from shared.licensing import sign_license
 from shared.db import SessionLocal
-from shared.models import Post, PostStatus, PostMedia, Template, PostTemplate, TemplateFolder, Source, SourceTemplate, MediaLibrary, AppSettings, ClientLicense, TargetChannel, PartnerLanding, PartnerClick
+from shared.models import Post, PostStatus, PostMedia, Template, PostTemplate, TemplateFolder, Source, SourceTemplate, MediaLibrary, AppSettings, ClientLicense, TargetChannel, PartnerLanding, PartnerClick, AdCampaign, AdEvent, AdInstance, PointsLedger
 from shared.publisher import publish_post_to_channel
 from shared.minio_client import get_minio
 from shared.ai_helper import translate_text, translate_html, rewrite_text, rewrite_html, generate_text, generate_html, generate_image, list_image_models
@@ -271,6 +271,552 @@ async def delete_license(lic_id: int, _=Depends(get_current_owner)):
         if not l: raise HTTPException(status_code=404)
         await session.delete(l); await session.commit()
         return {"status": "ok"}
+
+# --- РЕКЛАМНЫЕ БАННЕРЫ И БОНУСНЫЕ БАЛЛЫ ---
+AD_POINT_VALUE_USD = 0.10
+AD_POINTS_DAILY_CAP = 10.0
+AD_POINTS_TTL_DAYS = 90
+AD_MAX_DISCOUNT_PCT = 25
+AD_PIXEL_GIF = (
+    b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00"
+    b"\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+)
+AD_PLAN_ORDER = ["free", "starter", "pro", "business"]
+
+
+def _ad_secret() -> bytes:
+    return (settings.jwt_secret or "ad-secret").encode()
+
+
+def _ad_sig(*parts) -> str:
+    msg = "|".join(str(p) for p in parts).encode()
+    return hmac.new(_ad_secret(), msg, hashlib.sha256).hexdigest()[:32]
+
+
+def _ad_base(request: Request | None = None) -> str:
+    if settings.public_base_url:
+        return settings.public_base_url.rstrip("/")
+    if request is not None:
+        return _public_base_url(request)
+    return ""
+
+
+def _ad_parse_dt(value):
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", ""))
+    except Exception:
+        return None
+
+
+def _ad_plans(value) -> list[str]:
+    if isinstance(value, (list, tuple, set)):
+        return [str(p).strip().lower() for p in value if str(p).strip()]
+    return [p.strip().lower() for p in str(value or "").split(",") if p.strip()]
+
+
+def _ad_points_info(balance: float) -> dict:
+    return {
+        "balance": round(balance, 2),
+        "value_usd": round(balance * AD_POINT_VALUE_USD, 2),
+        "point_value_usd": AD_POINT_VALUE_USD,
+        "daily_cap": AD_POINTS_DAILY_CAP,
+        "ttl_days": AD_POINTS_TTL_DAYS,
+        "max_discount_pct": AD_MAX_DISCOUNT_PCT,
+    }
+
+
+async def _ad_instance_id(session) -> str:
+    s = (await session.execute(select(AppSettings).where(AppSettings.id == 1))).scalar_one_or_none()
+    if not s:
+        s = AppSettings(id=1, instance_id=str(uuid.uuid4()))
+        session.add(s)
+        await session.commit()
+        return s.instance_id
+    if not s.instance_id:
+        s.instance_id = str(uuid.uuid4())
+        await session.commit()
+    return s.instance_id
+
+
+async def _ad_points_balance(session, instance_id: str) -> float:
+    since = datetime.utcnow() - timedelta(days=AD_POINTS_TTL_DAYS)
+    total = await session.scalar(
+        select(func.coalesce(func.sum(PointsLedger.delta), 0)).where(
+            PointsLedger.instance_id == instance_id,
+            PointsLedger.created_at >= since,
+        )
+    )
+    return float(total or 0)
+
+
+async def _ad_pick_campaign(session, plan: str):
+    now = datetime.utcnow()
+    rows = (await session.execute(
+        select(AdCampaign).where(AdCampaign.is_active == True).order_by(AdCampaign.id.desc())
+    )).scalars().all()
+    for c in rows:
+        if c.starts_at and c.starts_at > now:
+            continue
+        if c.ends_at and c.ends_at < now:
+            continue
+        if plan not in _ad_plans(c.audience_plans):
+            continue
+        if c.max_clicks_total and c.max_clicks_total > 0 and (c.clicks_count or 0) >= c.max_clicks_total:
+            continue
+        return c
+    return None
+
+
+def _ad_campaign_payload(c, instance_id: str, base: str) -> dict:
+    click_token = _ad_sig("click", c.id, instance_id)
+    imp_token = _ad_sig("imp", c.id, instance_id)
+    return {
+        "id": c.id,
+        "title": c.title,
+        "subtitle": c.subtitle,
+        "image_url": c.image_url,
+        "cta_text": c.cta_text or "Перейти",
+        "bg_color": c.bg_color or "#1d4ed8",
+        "text_color": c.text_color or "#ffffff",
+        "points_per_click": float(c.points_per_click or 0),
+        "click_url": f"{base}/a/{c.id}?i={instance_id}&t={click_token}",
+        "impression_url": f"{base}/i/{c.id}?i={instance_id}&t={imp_token}",
+    }
+
+
+def _ad_campaign_admin_dict(c, stats: dict | None = None) -> dict:
+    st = stats or {}
+    return {
+        "id": c.id, "name": c.name, "title": c.title, "subtitle": c.subtitle,
+        "image_url": c.image_url, "cta_text": c.cta_text, "target_url": c.target_url,
+        "bg_color": c.bg_color, "text_color": c.text_color,
+        "audience_plans": _ad_plans(c.audience_plans),
+        "points_per_click": c.points_per_click, "cpc_usd": c.cpc_usd,
+        "max_clicks_per_day": c.max_clicks_per_day, "max_clicks_total": c.max_clicks_total,
+        "impressions_count": c.impressions_count or 0, "clicks_count": c.clicks_count or 0,
+        "is_active": bool(c.is_active),
+        "starts_at": c.starts_at.isoformat() if c.starts_at else None,
+        "ends_at": c.ends_at.isoformat() if c.ends_at else None,
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+        "impressions_unique": st.get("impressions_unique", 0),
+        "clicks_unique": st.get("clicks_unique", 0),
+        "ctr": st.get("ctr", 0),
+        "points_awarded": st.get("points_awarded", 0),
+        "cost_usd": st.get("cost_usd", 0),
+    }
+
+
+class AdCampaignIn(BaseModel):
+    name: str = ""
+    title: str
+    subtitle: str | None = None
+    image_url: str | None = None
+    cta_text: str = "Перейти"
+    target_url: str
+    bg_color: str = "#1d4ed8"
+    text_color: str = "#ffffff"
+    audience_plans: list[str] = ["free", "starter", "pro"]
+    points_per_click: float = 0.5
+    cpc_usd: float = 0.10
+    max_clicks_per_day: int = 2
+    max_clicks_total: int = 0
+    is_active: bool = False
+    starts_at: str | None = None
+    ends_at: str | None = None
+
+
+class AdCampaignUpdate(BaseModel):
+    name: str | None = None
+    title: str | None = None
+    subtitle: str | None = None
+    image_url: str | None = None
+    cta_text: str | None = None
+    target_url: str | None = None
+    bg_color: str | None = None
+    text_color: str | None = None
+    audience_plans: list[str] | None = None
+    points_per_click: float | None = None
+    cpc_usd: float | None = None
+    max_clicks_per_day: int | None = None
+    max_clicks_total: int | None = None
+    is_active: bool | None = None
+    starts_at: str | None = None
+    ends_at: str | None = None
+
+
+class AdManualPoints(BaseModel):
+    instance_id: str
+    delta: float
+    note: str | None = None
+
+
+def _ad_validate(data: AdCampaignIn | AdCampaignUpdate):
+    target = getattr(data, "target_url", None)
+    if target is not None:
+        target = target.strip()
+        if not target.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="Ссылка баннера должна начинаться с http:// или https://")
+    plans = getattr(data, "audience_plans", None)
+    if plans is not None:
+        bad = [p for p in plans if p not in DEFAULT_PLANS]
+        if bad:
+            raise HTTPException(status_code=400, detail=f"Неизвестные тарифы: {', '.join(bad)}")
+
+
+@app.post("/api/admin/ads/upload")
+async def upload_ad_image(request: Request, file: UploadFile = File(...), _=Depends(get_current_owner)):
+    ext, media_type, _ctype = _detect_upload_type(file.filename, file.content_type)
+    if media_type != "photo":
+        raise HTTPException(status_code=400, detail="Для баннера нужна картинка (jpg/png/webp/gif).")
+    key = f"ads/{uuid.uuid4().hex[:10]}.{ext}"
+    _save_upload(file, key)
+    return {"url": f"{_ad_base(request)}/media/{key}", "key": key}
+
+
+@app.get("/api/admin/ads")
+async def list_ad_campaigns(_=Depends(get_current_owner)):
+    async with SessionLocal() as session:
+        rows = (await session.execute(select(AdCampaign).order_by(AdCampaign.id.desc()))).scalars().all()
+        stats = {}
+        events = (await session.execute(
+            select(
+                AdEvent.campaign_id,
+                AdEvent.event_type,
+                func.count(AdEvent.id),
+                func.count(func.distinct(AdEvent.instance_id)),
+                func.coalesce(func.sum(AdEvent.points), 0),
+                func.coalesce(func.sum(AdEvent.cost_usd), 0),
+            ).group_by(AdEvent.campaign_id, AdEvent.event_type)
+        )).all()
+        for camp_id, etype, cnt, uniq, pts, cost in events:
+            d = stats.setdefault(camp_id, {"impressions_unique": 0, "clicks_unique": 0, "points_awarded": 0, "cost_usd": 0})
+            if etype == "impression":
+                d["impressions_unique"] = uniq
+            elif etype == "click":
+                d["clicks_unique"] = uniq
+                d["points_awarded"] = round(float(pts or 0), 2)
+                d["cost_usd"] = round(float(cost or 0), 2)
+        for d in stats.values():
+            imp = d["impressions_unique"] or 0
+            d["ctr"] = round((d["clicks_unique"] / imp) * 100, 1) if imp else 0
+        return [_ad_campaign_admin_dict(c, stats.get(c.id)) for c in rows]
+
+
+@app.post("/api/admin/ads")
+async def create_ad_campaign(data: AdCampaignIn, _=Depends(get_current_owner)):
+    _ad_validate(data)
+    async with SessionLocal() as session:
+        c = AdCampaign(
+            name=(data.name or data.title)[:120], title=data.title[:200], subtitle=(data.subtitle or None),
+            image_url=(data.image_url or None), cta_text=data.cta_text or "Перейти",
+            target_url=data.target_url.strip(), bg_color=data.bg_color, text_color=data.text_color,
+            audience_plans=",".join(_ad_plans(data.audience_plans)),
+            points_per_click=max(0.0, float(data.points_per_click)),
+            cpc_usd=max(0.0, float(data.cpc_usd)),
+            max_clicks_per_day=max(1, int(data.max_clicks_per_day)),
+            max_clicks_total=max(0, int(data.max_clicks_total)),
+            is_active=bool(data.is_active),
+            starts_at=_ad_parse_dt(data.starts_at), ends_at=_ad_parse_dt(data.ends_at),
+        )
+        session.add(c)
+        await session.commit()
+        await session.refresh(c)
+        return _ad_campaign_admin_dict(c)
+
+
+@app.patch("/api/admin/ads/{ad_id}")
+async def update_ad_campaign(ad_id: int, data: AdCampaignUpdate, _=Depends(get_current_owner)):
+    _ad_validate(data)
+    async with SessionLocal() as session:
+        c = (await session.execute(select(AdCampaign).where(AdCampaign.id == ad_id))).scalar_one_or_none()
+        if not c:
+            raise HTTPException(status_code=404)
+        patch = data.model_dump(exclude_unset=True)
+        if "audience_plans" in patch and patch["audience_plans"] is not None:
+            patch["audience_plans"] = ",".join(_ad_plans(patch["audience_plans"]))
+        for key in ("starts_at", "ends_at"):
+            if key in patch:
+                patch[key] = _ad_parse_dt(patch[key])
+        for key in ("points_per_click", "cpc_usd"):
+            if key in patch and patch[key] is not None:
+                patch[key] = max(0.0, float(patch[key]))
+        for key in ("max_clicks_per_day", "max_clicks_total"):
+            if key in patch and patch[key] is not None:
+                patch[key] = max(0, int(patch[key]))
+        for key, value in patch.items():
+            if key in ("audience_plans", "starts_at", "ends_at"):
+                setattr(c, key, value)
+            elif value is not None:
+                setattr(c, key, value)
+        await session.commit()
+        await session.refresh(c)
+        return _ad_campaign_admin_dict(c)
+
+
+@app.delete("/api/admin/ads/{ad_id}")
+async def delete_ad_campaign(ad_id: int, _=Depends(get_current_owner)):
+    async with SessionLocal() as session:
+        c = (await session.execute(select(AdCampaign).where(AdCampaign.id == ad_id))).scalar_one_or_none()
+        if not c:
+            raise HTTPException(status_code=404)
+        await session.delete(c)
+        await session.commit()
+        return {"status": "ok"}
+
+
+@app.get("/api/admin/ads/{ad_id}/stats")
+async def ad_campaign_stats(ad_id: int, days: int = 30, _=Depends(get_current_owner)):
+    days = max(1, min(int(days or 30), 365))
+    since = datetime.utcnow() - timedelta(days=days)
+    async with SessionLocal() as session:
+        c = (await session.execute(select(AdCampaign).where(AdCampaign.id == ad_id))).scalar_one_or_none()
+        if not c:
+            raise HTTPException(status_code=404)
+        rows = (await session.execute(
+            select(
+                func.date(AdEvent.created_at).label("day"),
+                AdEvent.event_type,
+                func.count(AdEvent.id),
+                func.count(func.distinct(AdEvent.instance_id)),
+                func.coalesce(func.sum(AdEvent.points), 0),
+                func.coalesce(func.sum(AdEvent.cost_usd), 0),
+            ).where(AdEvent.campaign_id == ad_id, AdEvent.created_at >= since)
+            .group_by(func.date(AdEvent.created_at), AdEvent.event_type)
+            .order_by(func.date(AdEvent.created_at))
+        )).all()
+        by_day = {}
+        for day, etype, cnt, uniq, pts, cost in rows:
+            d = by_day.setdefault(str(day), {"date": str(day), "impressions": 0, "clicks": 0, "points": 0, "cost_usd": 0})
+            if etype == "impression":
+                d["impressions"] = uniq
+            elif etype == "click":
+                d["clicks"] = uniq
+                d["points"] = round(float(pts or 0), 2)
+                d["cost_usd"] = round(float(cost or 0), 2)
+        totals = {
+            "impressions": await session.scalar(select(func.count(func.distinct(AdEvent.instance_id))).where(AdEvent.campaign_id == ad_id, AdEvent.event_type == "impression")) or 0,
+            "clicks": await session.scalar(select(func.count(func.distinct(AdEvent.instance_id))).where(AdEvent.campaign_id == ad_id, AdEvent.event_type == "click")) or 0,
+            "points": round(float(await session.scalar(select(func.coalesce(func.sum(AdEvent.points), 0)).where(AdEvent.campaign_id == ad_id)) or 0), 2),
+            "cost_usd": round(float(await session.scalar(select(func.coalesce(func.sum(AdEvent.cost_usd), 0)).where(AdEvent.campaign_id == ad_id)) or 0), 2),
+        }
+        return {"campaign": _ad_campaign_admin_dict(c), "days": days, "by_day": list(by_day.values()), "totals": totals}
+
+
+@app.get("/api/admin/points")
+async def list_points(q: str = "", _=Depends(get_current_owner)):
+    """Сводка баллов по инстансам (для аудита и ручных корректировок)."""
+    since = datetime.utcnow() - timedelta(days=AD_POINTS_TTL_DAYS)
+    async with SessionLocal() as session:
+        query = (
+            select(
+                PointsLedger.instance_id,
+                func.coalesce(func.sum(PointsLedger.delta), 0).label("balance"),
+                func.max(PointsLedger.created_at).label("last_at"),
+            ).where(PointsLedger.created_at >= since)
+            .group_by(PointsLedger.instance_id)
+            .order_by(func.max(PointsLedger.created_at).desc())
+            .limit(200)
+        )
+        if q:
+            query = query.where(PointsLedger.instance_id.ilike(f"%{q}%"))
+        rows = (await session.execute(query)).all()
+        plans = {}
+        if rows:
+            iids = [r[0] for r in rows]
+            for iid, plan in (await session.execute(select(AdInstance.instance_id, AdInstance.plan).where(AdInstance.instance_id.in_(iids)))).all():
+                plans[iid] = plan
+        return [{
+            "instance_id": iid,
+            "plan": plans.get(iid),
+            "balance": round(float(balance or 0), 2),
+            "value_usd": round(float(balance or 0) * AD_POINT_VALUE_USD, 2),
+            "last_at": last_at.isoformat() if last_at else None,
+        } for iid, balance, last_at in rows]
+
+
+@app.post("/api/admin/points")
+async def adjust_points(data: AdManualPoints, _=Depends(get_current_owner)):
+    if not data.instance_id.strip() or not data.delta:
+        raise HTTPException(status_code=400, detail="Укажите инстанс и ненулевую сумму баллов.")
+    async with SessionLocal() as session:
+        session.add(PointsLedger(
+            instance_id=data.instance_id.strip()[:64],
+            delta=float(data.delta),
+            reason="manual",
+            note=(data.note or "")[:500] or None,
+        ))
+        await session.commit()
+        return {"status": "ok"}
+
+
+@app.get("/api/v1/banner")
+async def ad_banner_public(request: Request, instance: str, license: str):
+    """Публичный эндпоинт баннерной сети: панель клиента запрашивает активный баннер и баланс баллов."""
+    lic = parse_license(license)
+    if not lic or not lic.is_valid():
+        raise HTTPException(status_code=401, detail="Лицензия недействительна или истекла.")
+    instance = (instance or "").strip()[:64]
+    if not instance:
+        raise HTTPException(status_code=400, detail="Не указан instance_id.")
+    plan = lic.plan
+    base = _ad_base(request)
+    async with SessionLocal() as session:
+        inst = (await session.execute(select(AdInstance).where(AdInstance.instance_id == instance))).scalar_one_or_none()
+        if inst:
+            inst.plan = plan
+            inst.last_seen = datetime.utcnow()
+        else:
+            session.add(AdInstance(instance_id=instance, plan=plan))
+        await session.commit()
+
+        if plan in ("owner", "business"):
+            return {
+                "campaign": None,
+                "points": None,
+                "plan": plan,
+                "mode": "network",
+                "server_time": datetime.utcnow().isoformat(),
+            }
+
+        campaign = await _ad_pick_campaign(session, plan)
+        balance = await _ad_points_balance(session, instance)
+        return {
+            "campaign": _ad_campaign_payload(campaign, instance, base) if campaign else None,
+            "points": _ad_points_info(balance),
+            "plan": plan,
+            "mode": "network",
+            "server_time": datetime.utcnow().isoformat(),
+        }
+
+
+@app.get("/a/{campaign_id}")
+async def ad_click(campaign_id: int, request: Request, i: str = "", t: str = ""):
+    """Трекинг клика: проверка подписи, дневной дедуп, начисление баллов и редирект."""
+    if not i or t != _ad_sig("click", campaign_id, i):
+        raise HTTPException(status_code=403, detail="Неверная ссылка клика.")
+    async with SessionLocal() as session:
+        c = (await session.execute(select(AdCampaign).where(AdCampaign.id == campaign_id))).scalar_one_or_none()
+        if not c:
+            raise HTTPException(status_code=404)
+        target = (c.target_url or "").strip()
+        if not target.startswith(("http://", "https://")):
+            target = _ad_base(request)
+
+        now = datetime.utcnow()
+        day_start = datetime(now.year, now.month, now.day)
+        already = await session.scalar(
+            select(func.count(AdEvent.id)).where(
+                AdEvent.campaign_id == campaign_id,
+                AdEvent.instance_id == i,
+                AdEvent.event_type == "click",
+                AdEvent.created_at >= day_start,
+            )
+        )
+        is_live = bool(c.is_active) and (not c.starts_at or c.starts_at <= now) and (not c.ends_at or c.ends_at >= now)
+        if not already and is_live:
+            points = float(c.points_per_click or 0)
+            if points > 0:
+                points_today = float(await session.scalar(
+                    select(func.coalesce(func.sum(AdEvent.points), 0)).where(
+                        AdEvent.instance_id == i,
+                        AdEvent.event_type == "click",
+                        AdEvent.created_at >= day_start,
+                    )
+                ) or 0)
+                points = max(0.0, min(points, AD_POINTS_DAILY_CAP - points_today))
+            session.add(AdEvent(
+                campaign_id=campaign_id,
+                instance_id=i,
+                event_type="click",
+                points=points,
+                cost_usd=float(c.cpc_usd or 0),
+                ip_hash=hashlib.sha256(_client_ip(request).encode()).hexdigest()[:16],
+                user_agent=request.headers.get("user-agent"),
+            ))
+            if points > 0:
+                session.add(PointsLedger(instance_id=i, campaign_id=campaign_id, delta=points, reason="click"))
+            c.clicks_count = (c.clicks_count or 0) + 1
+            await session.commit()
+        return RedirectResponse(target, status_code=302)
+
+
+@app.get("/i/{campaign_id}")
+async def ad_impression(campaign_id: int, i: str = "", t: str = ""):
+    """Пиксель показа: считаем уникальный показ (инстанс + баннер + сутки)."""
+    if not i or t != _ad_sig("imp", campaign_id, i):
+        raise HTTPException(status_code=403, detail="Неверная ссылка показа.")
+    async with SessionLocal() as session:
+        now = datetime.utcnow()
+        day_start = datetime(now.year, now.month, now.day)
+        c = (await session.execute(select(AdCampaign).where(AdCampaign.id == campaign_id))).scalar_one_or_none()
+        already = await session.scalar(
+            select(func.count(AdEvent.id)).where(
+                AdEvent.campaign_id == campaign_id,
+                AdEvent.instance_id == i,
+                AdEvent.event_type == "impression",
+                AdEvent.created_at >= day_start,
+            )
+        )
+        if c and not already:
+            session.add(AdEvent(campaign_id=campaign_id, instance_id=i, event_type="impression"))
+            c.impressions_count = (c.impressions_count or 0) + 1
+            await session.commit()
+    return Response(content=AD_PIXEL_GIF, media_type="image/gif", headers={"Cache-Control": "no-store, max-age=0"})
+
+
+@app.get("/api/ad/banner")
+async def get_ad_banner(request: Request, x_view_as: str = Header(None), _=Depends(get_current_admin)):
+    """Баннер для панели: локальный режим (вендор) или запрос к серверу вендора с кэшем."""
+    lic = get_effective_license(x_view_as)
+    plan = lic.plan
+    async with SessionLocal() as session:
+        instance = await _ad_instance_id(session)
+        if plan == "owner":
+            return {"campaign": None, "points": None, "plan": plan, "mode": "owner"}
+        base = _ad_base(request)
+        vendor = (settings.vendor_api_url or "").strip().rstrip("/")
+        if not vendor or vendor == base:
+            campaign = await _ad_pick_campaign(session, plan) if plan in ("free", "starter", "pro") else None
+            balance = await _ad_points_balance(session, instance)
+            return {
+                "campaign": _ad_campaign_payload(campaign, instance, base) if campaign else None,
+                "points": _ad_points_info(balance) if plan in ("free", "starter", "pro") else None,
+                "plan": plan,
+                "mode": "local",
+            }
+        if not settings.license_key:
+            return {"campaign": None, "points": None, "plan": plan, "mode": "remote", "error": "license_key_empty"}
+        try:
+            async with aiohttp.ClientSession() as cs:
+                async with cs.get(
+                    f"{vendor}/api/v1/banner",
+                    params={"instance": instance, "license": settings.license_key},
+                    timeout=aiohttp.ClientTimeout(total=6),
+                ) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f"vendor status {resp.status}")
+                    data = await resp.json()
+            s = (await session.execute(select(AppSettings).where(AppSettings.id == 1))).scalar_one_or_none()
+            if s:
+                s.ad_banner_cache = json.dumps(data, ensure_ascii=False)
+                s.ad_banner_cached_at = datetime.utcnow()
+                await session.commit()
+            data["mode"] = "remote"
+            return data
+        except Exception as exc:
+            logging.getLogger("ads").warning("vendor banner fetch failed: %s", exc)
+            s = (await session.execute(select(AppSettings).where(AppSettings.id == 1))).scalar_one_or_none()
+            if s and s.ad_banner_cache:
+                try:
+                    cached = json.loads(s.ad_banner_cache)
+                    cached["mode"] = "remote"
+                    cached["stale"] = True
+                    return cached
+                except Exception:
+                    pass
+            return {"campaign": None, "points": None, "plan": plan, "mode": "remote", "offline": True}
 
 # --- ОСТАЛЬНЫЕ ЭНДПОИНТЫ ---
 @app.get("/api/license/info")

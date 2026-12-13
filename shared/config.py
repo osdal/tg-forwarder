@@ -103,6 +103,10 @@ class Settings(BaseSettings):
 
     gemini_api_key: str | None = None
 
+    # Адрес сервера вендора для баннерной сети (редиректы, баллы, реклама Business).
+    # Пусто — инстанс сам раздаёт баннеры из своей БД (режим вендора/self-hosted).
+    vendor_api_url: str = ""
+
     license_key: str = ""
     license_private_key: str | None = None
 

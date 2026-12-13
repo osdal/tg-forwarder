@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime, ForeignKey, Text, Float
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship, declarative_base
 import enum
@@ -179,3 +179,66 @@ class PartnerClick(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     landing = relationship("PartnerLanding", back_populates="clicks")
+
+
+class AdCampaign(Base):
+    """Рекламный баннер в панели: апгрейд-баннер вендора или кампания Business-клиента."""
+    __tablename__ = "ad_campaigns"
+    id = Column(Integer, primary_key=True)
+    name = Column(String, nullable=False)
+    title = Column(String, nullable=False)
+    subtitle = Column(String, nullable=True)
+    image_url = Column(Text, nullable=True)
+    cta_text = Column(String, default="Перейти")
+    target_url = Column(Text, nullable=False)
+    bg_color = Column(String, default="#1d4ed8")
+    text_color = Column(String, default="#ffffff")
+    # CSV тарифов-зрителей: "free,starter,pro"
+    audience_plans = Column(String, default="free,starter,pro")
+    points_per_click = Column(Float, default=0.5)
+    cpc_usd = Column(Float, default=0.10)
+    max_clicks_per_day = Column(Integer, default=2)
+    # 0 — без общего лимита кликов
+    max_clicks_total = Column(Integer, default=0)
+    impressions_count = Column(Integer, default=0)
+    clicks_count = Column(Integer, default=0)
+    is_active = Column(Boolean, default=False)
+    starts_at = Column(DateTime, nullable=True)
+    ends_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AdEvent(Base):
+    """Показ или клик по баннеру (уникальность считаем по инстансу и суткам)."""
+    __tablename__ = "ad_events"
+    id = Column(Integer, primary_key=True)
+    campaign_id = Column(Integer, ForeignKey("ad_campaigns.id", ondelete="CASCADE"), index=True, nullable=False)
+    instance_id = Column(String, index=True, nullable=False)
+    event_type = Column(String, index=True, nullable=False)  # impression | click
+    points = Column(Float, default=0)
+    cost_usd = Column(Float, default=0)
+    ip_hash = Column(String, nullable=True)
+    user_agent = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class AdInstance(Base):
+    """Инстанс клиента, который обращался к баннерной сети."""
+    __tablename__ = "ad_instances"
+    instance_id = Column(String, primary_key=True)
+    plan = Column(String, nullable=True)
+    first_seen = Column(DateTime, default=datetime.utcnow)
+    last_seen = Column(DateTime, default=datetime.utcnow)
+
+
+class PointsLedger(Base):
+    """Журнал бонусных баллов: начисление за клик, ручные корректировки, списание."""
+    __tablename__ = "points_ledger"
+    id = Column(Integer, primary_key=True)
+    instance_id = Column(String, index=True, nullable=False)
+    campaign_id = Column(Integer, nullable=True)
+    delta = Column(Float, default=0)
+    reason = Column(String, nullable=False)  # click | manual | redeem
+    note = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
