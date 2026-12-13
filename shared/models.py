@@ -127,6 +127,9 @@ class AppSettings(Base):
     gemini_api_key = Column(String, nullable=True)
     umami_website_id = Column(String, nullable=True)
     umami_url = Column(String, nullable=True) # НОВОЕ ПОЛЕ
+    instance_id = Column(String, nullable=True)
+    ad_banner_cache = Column(Text, nullable=True)
+    ad_banner_cached_at = Column(DateTime, nullable=True)
 
 class MetricsDaily(Base):
     __tablename__ = "metrics_daily"
