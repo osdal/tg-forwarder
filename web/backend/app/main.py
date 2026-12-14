@@ -16,7 +16,7 @@ logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(n
 logging.getLogger("clear_channel").setLevel(logging.INFO)
 logging.getLogger("publisher").setLevel(logging.INFO)
 
-from fastapi import FastAPI, HTTPException, File, UploadFile, Depends, Header, Request
+from fastapi import FastAPI, HTTPException, File, Form, UploadFile, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import FileResponse, RedirectResponse, Response
@@ -32,7 +32,7 @@ import aiohttp
 from shared.config import get_settings, license_info, LicenseInfo, DEFAULT_PLANS, parse_license
 from shared.licensing import sign_license
 from shared.db import SessionLocal
-from shared.models import Post, PostStatus, PostMedia, Template, PostTemplate, TemplateFolder, Source, SourceTemplate, MediaLibrary, AppSettings, ClientLicense, TargetChannel, PartnerLanding, PartnerClick, AdCampaign, AdEvent, AdInstance, PointsLedger
+from shared.models import Post, PostStatus, PostMedia, Template, PostTemplate, TemplateFolder, Source, SourceTemplate, MediaLibrary, MediaFolder, AppSettings, ClientLicense, TargetChannel, PartnerLanding, PartnerClick, AdCampaign, AdEvent, AdInstance, PointsLedger
 from shared.publisher import publish_post_to_channel
 from shared.minio_client import get_minio
 from shared.ai_helper import translate_text, translate_html, rewrite_text, rewrite_html, generate_text, generate_html, generate_image, list_image_models
@@ -836,7 +836,7 @@ async def get_status(_=Depends(get_current_admin)):
 
 class AITextRequest(BaseModel): text: str; word_count: int | None = None
 class AIGenerateRequest(BaseModel): prompt: str; base_text: str | None = None
-class AIImageRequest(BaseModel): prompt: str; post_id: int | None = None; width: int = 1024; height: int = 1024; model: str = "flux"; seed: int | None = None; nologo: bool = True
+class AIImageRequest(BaseModel): prompt: str; post_id: int | None = None; width: int = 1024; height: int = 1024; model: str = "flux"; seed: int | None = None; nologo: bool = True; folder_id: int | None = None
 
 @app.post("/api/ai/translate")
 async def api_translate(data: AITextRequest, x_view_as: str = Header(None), _=Depends(get_current_admin)):
@@ -903,7 +903,7 @@ async def api_generate_image(data: AIImageRequest, x_view_as: str = Header(None)
         key = f"library/ai_{uuid.uuid4().hex[:8]}.jpg"
         get_minio().upload_bytes(key, image_bytes, content_type="image/jpeg", tags={"keep": "true"})
         async with SessionLocal() as session:
-            m = MediaLibrary(minio_key=key, media_type="photo", original_name="ai_generated")
+            m = MediaLibrary(minio_key=key, media_type="photo", original_name="ai_generated", folder_id=data.folder_id)
             session.add(m); await session.commit()
             return {"status": "ok", "media_id": m.id, "key": key}
 
@@ -1378,22 +1378,62 @@ async def upload_generic_media(file: UploadFile = File(...), _=Depends(get_curre
     return {"key": key, "type": media_type}
 
 @app.get("/api/media-library")
-async def get_media_library(_=Depends(get_current_admin)):
+async def get_media_library(folder_id: int | None = None, _=Depends(get_current_admin)):
     async with SessionLocal() as session:
-        result = await session.execute(select(MediaLibrary).order_by(MediaLibrary.id.desc()))
-        return [{"id": m.id, "key": m.minio_key, "type": m.media_type, "name": m.original_name} for m in result.scalars().all()]
+        query = select(MediaLibrary).order_by(MediaLibrary.id.desc())
+        if folder_id is not None:
+            query = query.where(MediaLibrary.folder_id == folder_id)
+        result = await session.execute(query)
+        return [{"id": m.id, "key": m.minio_key, "type": m.media_type, "name": m.original_name, "folder_id": m.folder_id} for m in result.scalars().all()]
+
+class MediaFolderCreate(BaseModel):
+    name: str
+
+class MediaMove(BaseModel):
+    folder_id: int | None = None
+
+@app.get("/api/media-folders")
+async def get_media_folders(_=Depends(get_current_admin)):
+    async with SessionLocal() as session:
+        return [{"id": f.id, "name": f.name} for f in (await session.execute(select(MediaFolder).order_by(MediaFolder.name))).scalars().all()]
+
+@app.post("/api/media-folders")
+async def create_media_folder(data: MediaFolderCreate, _=Depends(get_current_admin)):
+    async with SessionLocal() as session:
+        f = MediaFolder(name=data.name); session.add(f); await session.commit(); return {"status": "ok", "id": f.id}
+
+@app.delete("/api/media-folders/{folder_id}")
+async def delete_media_folder(folder_id: int, _=Depends(get_current_admin)):
+    async with SessionLocal() as session:
+        f = (await session.execute(select(MediaFolder).where(MediaFolder.id == folder_id))).scalar_one_or_none()
+        if not f: raise HTTPException(status_code=404)
+        await session.delete(f); await session.commit(); return {"status": "ok"}
+
+@app.patch("/api/media-library/{lib_id}")
+async def move_media(lib_id: int, data: MediaMove, _=Depends(get_current_admin)):
+    async with SessionLocal() as session:
+        m = (await session.execute(select(MediaLibrary).where(MediaLibrary.id == lib_id))).scalar_one_or_none()
+        if not m: raise HTTPException(status_code=404)
+        if data.folder_id is not None:
+            folder = (await session.execute(select(MediaFolder).where(MediaFolder.id == data.folder_id))).scalar_one_or_none()
+            if not folder: raise HTTPException(status_code=404, detail="Папка не найдена")
+        m.folder_id = data.folder_id
+        await session.commit(); return {"status": "ok", "folder_id": m.folder_id}
 
 @app.post("/api/media-library/upload")
-async def upload_to_library(file: UploadFile = File(...), _=Depends(get_current_admin)):
+async def upload_to_library(file: UploadFile = File(...), folder_id: int | None = Form(None), _=Depends(get_current_admin)):
     ext, media_type, _ctype = _detect_upload_type(file.filename, file.content_type)
     key = f"library/{uuid.uuid4().hex[:8]}.{ext}"
     _save_upload(file, key)
     async with SessionLocal() as session:
-        m = MediaLibrary(minio_key=key, media_type=media_type, original_name=file.filename)
+        if folder_id is not None:
+            folder = (await session.execute(select(MediaFolder).where(MediaFolder.id == folder_id))).scalar_one_or_none()
+            if not folder: raise HTTPException(status_code=404, detail="Папка не найдена")
+        m = MediaLibrary(minio_key=key, media_type=media_type, original_name=file.filename, folder_id=folder_id)
         session.add(m); await session.commit(); return {"status": "ok", "id": m.id}
 
 @app.post("/api/posts/{post_id}/media/save-to-library/{media_id}")
-async def save_to_library(post_id: int, media_id: int, _=Depends(get_current_admin)):
+async def save_to_library(post_id: int, media_id: int, folder_id: int | None = None, _=Depends(get_current_admin)):
     async with SessionLocal() as session:
         pm = (await session.execute(select(PostMedia).where(PostMedia.id == media_id, PostMedia.post_id == post_id))).scalar_one_or_none()
         if not pm: raise HTTPException(status_code=404)
@@ -1402,8 +1442,8 @@ async def save_to_library(post_id: int, media_id: int, _=Depends(get_current_adm
         ext = pm.minio_key.rsplit(".", 1)[-1].lower() if "." in pm.minio_key else "jpg"
         new_key = f"library/{uuid.uuid4().hex[:8]}.{ext}"
         get_minio().upload_bytes(new_key, data, tags={"keep": "true"})
-        m = MediaLibrary(minio_key=new_key, media_type=pm.media_type, original_name="saved_from_post")
-        session.add(m); await session.commit(); return {"status": "ok"}
+        m = MediaLibrary(minio_key=new_key, media_type=pm.media_type, original_name="saved_from_post", folder_id=folder_id)
+        session.add(m); await session.commit(); return {"status": "ok", "id": m.id}
 
 @app.post("/api/posts/{post_id}/media/from-library/{lib_id}")
 async def attach_from_library(post_id: int, lib_id: int, _=Depends(get_current_admin)):

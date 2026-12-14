@@ -112,12 +112,18 @@ class SourceTemplate(Base):
     source = relationship("Source", back_populates="templates")
     template = relationship("Template")
 
+class MediaFolder(Base):
+    __tablename__ = "media_folders"
+    id = Column(Integer, primary_key=True)
+    name = Column(String)
+
 class MediaLibrary(Base):
     __tablename__ = "media_library"
     id = Column(Integer, primary_key=True)
     minio_key = Column(String)
     media_type = Column(String)
     original_name = Column(String, nullable=True)
+    folder_id = Column(Integer, ForeignKey("media_folders.id", ondelete="SET NULL"), nullable=True)
 
 class AppSettings(Base):
     __tablename__ = "app_settings"

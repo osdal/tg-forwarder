@@ -315,6 +315,7 @@ function App() {
   const [posts, setPosts] = useState([])
   const [trashPosts, setTrashPosts] = useState([])
   const [mediaLib, setMediaLib] = useState([])
+  const [mediaFolders, setMediaFolders] = useState([])
   const [templates, setTemplates] = useState([])
   const [folders, setFolders] = useState([])
   const [metrics, setMetrics] = useState(null)
@@ -378,6 +379,9 @@ function App() {
   const [editTemplateData, setEditTemplateData] = useState(null)
   const [newFolderName, setNewFolderName] = useState("")
   const [activeFolder, setActiveFolder] = useState(null)
+  const [newMediaFolderName, setNewMediaFolderName] = useState("")
+  const [activeMediaFolder, setActiveMediaFolder] = useState(null)
+  const [libSelectFolder, setLibSelectFolder] = useState("")
   const [tplUploading, setTplUploading] = useState(false)
   const [editTplUploading, setEditTplUploading] = useState(false)
 
@@ -585,12 +589,13 @@ function App() {
   const fetchData = async () => {
     if (!token) return
     try {
-      const [postsRes, trashRes, libRes, tplRes, foldRes, metRes, srcRes, licInfoRes, setRes, tgtRes, partnersRes] = await Promise.all([
+      const [postsRes, trashRes, libRes, tplRes, foldRes, mediaFoldRes, metRes, srcRes, licInfoRes, setRes, tgtRes, partnersRes] = await Promise.all([
         fetchWithAuth('/api/posts?trash=false'),
         fetchWithAuth('/api/posts?trash=true'),
         fetchWithAuth('/api/media-library'),
         fetchWithAuth('/api/templates'),
         fetchWithAuth('/api/template-folders'),
+        fetchWithAuth('/api/media-folders'),
         fetchWithAuth('/api/metrics'),
         fetchWithAuth('/api/sources'),
         fetchWithAuth('/api/license/info'),
@@ -600,7 +605,7 @@ function App() {
       ])
       setPosts(await postsRes.json()); setTrashPosts(await trashRes.json());
       setMediaLib(await libRes.json()); setTemplates(await tplRes.json()); 
-      setFolders(await foldRes.json()); setMetrics(await metRes.json()); setSources(await srcRes.json());
+      setFolders(await foldRes.json()); setMediaFolders(await mediaFoldRes.json()); setMetrics(await metRes.json()); setSources(await srcRes.json());
       setTargets(await tgtRes.json());
       setPartners(await partnersRes.json());
       
@@ -908,7 +913,7 @@ function App() {
     if (!imgEnabled) { setUpgradeFeature("Генерация картинок"); setShowUpgradeModal(true); return; }
     if (!libImagePrompt.trim()) return showAlert("Введи промпт", "Внимание", "error"); 
     setLibImageGenerating(true); 
-    try { const res = await fetchWithAuth('/api/ai/generate-image', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: libImagePrompt, width: parseInt(imageWidth), height: parseInt(imageHeight), model: imageModel, seed: imageSeed ? parseInt(imageSeed) : null }) }); if (res.ok) { setCacheBuster(Date.now()); setLibImagePrompt(""); showAlert("Сохранено!", "Успех", "success"); fetchData(); } else showAlert(`Ошибка: ${(await res.json()).detail}`, "Ошибка", "error"); } catch (err) { showAlert(err.message, "Ошибка", "error"); } finally { setLibImageGenerating(false); } 
+    try { const res = await fetchWithAuth('/api/ai/generate-image', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: libImagePrompt, width: parseInt(imageWidth), height: parseInt(imageHeight), model: imageModel, seed: imageSeed ? parseInt(imageSeed) : null, folder_id: activeMediaFolder }) }); if (res.ok) { setCacheBuster(Date.now()); setLibImagePrompt(""); showAlert("Сохранено!", "Успех", "success"); fetchData(); } else showAlert(`Ошибка: ${(await res.json()).detail}`, "Ошибка", "error"); } catch (err) { showAlert(err.message, "Ошибка", "error"); } finally { setLibImageGenerating(false); } 
   }
   
   const handleUploadMedia = async (e) => {
@@ -932,7 +937,17 @@ function App() {
     });
   }
   
-  const handleSaveToLib = async (mediaId) => { try { const res = await fetchWithAuth(`/api/posts/${editingPost.id}/media/save-to-library/${mediaId}`, { method: 'POST' }); if (res.ok) { fetchData(); showAlert("Медиа сохранено в библиотеку!", "Успех", "success"); } else showAlert(`${(await res.json()).detail}`, "Ошибка", "error"); } catch (err) { showAlert("Ошибка сети", "Ошибка", "error"); } }
+  const handleSaveToLib = async (mediaId) => {
+    try {
+      const folderParam = activeMediaFolder ? `?folder_id=${activeMediaFolder}` : '';
+      const res = await fetchWithAuth(`/api/posts/${editingPost.id}/media/save-to-library/${mediaId}${folderParam}`, { method: 'POST' });
+      if (res.ok) {
+        fetchData();
+        const folderName = activeMediaFolder ? mediaFolders.find(f => f.id === activeMediaFolder)?.name : null;
+        showAlert(folderName ? `Медиа сохранено в папку «${folderName}»` : "Медиа сохранено в библиотеку!", "Успех", "success");
+      } else showAlert(`${(await res.json()).detail}`, "Ошибка", "error");
+    } catch (err) { showAlert("Ошибка сети", "Ошибка", "error"); }
+  }
   
   const handleAttachFromLib = async (libId) => {
     const item = mediaLib.find(m => m.id === libId);
@@ -959,6 +974,7 @@ function App() {
     const file = e.target.files[0]; if (!file) return;
     setLibUploading(true);
     const formData = new FormData(); formData.append('file', file);
+    if (activeMediaFolder) formData.append('folder_id', activeMediaFolder);
     try {
       const res = await fetchWithAuth('/api/media-library/upload', { method: 'POST', body: formData });
       if (!res.ok) throw new Error(await readError(res));
@@ -973,6 +989,33 @@ function App() {
     showConfirm("Удалить файл из библиотеки?", async () => {
       await fetchWithAuth(`/api/media-library/${libId}`, { method: 'DELETE' }); fetchData(); 
     });
+  }
+
+  const handleCreateMediaFolder = async (e) => {
+    e.preventDefault();
+    const name = newMediaFolderName.trim();
+    if (!name) return;
+    const res = await fetchWithAuth('/api/media-folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+    if (!res.ok) return showAlert("Не удалось создать папку", "Ошибка", "error");
+    setNewMediaFolderName(""); fetchData();
+  }
+
+  const handleDeleteMediaFolder = async (id) => {
+    const folder = mediaFolders.find(f => f.id === id);
+    const count = mediaLib.filter(m => m.folder_id === id).length;
+    showConfirm(`Удалить папку «${folder?.name || ''}»?${count ? ` Файлы (${count}) останутся в медиатеке без папки.` : ''}`, async () => {
+      const res = await fetchWithAuth(`/api/media-folders/${id}`, { method: 'DELETE' });
+      if (!res.ok) return showAlert("Не удалось удалить папку", "Ошибка", "error");
+      if (activeMediaFolder === id) setActiveMediaFolder(null);
+      if (parseInt(libSelectFolder) === id) setLibSelectFolder("");
+      fetchData();
+    });
+  }
+
+  const handleMoveMedia = async (libId, folderId) => {
+    const res = await fetchWithAuth(`/api/media-library/${libId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder_id: folderId }) });
+    if (!res.ok) return showAlert("Не удалось переместить файл", "Ошибка", "error");
+    fetchData();
   }
   
   const handleDownload = async (key, type) => { try { const response = await fetch(`/media/${key}`); if (!response.ok) throw new Error("Ошибка"); const blob = await response.blob(); const url = window.URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `media_${Date.now()}.${key.split('.').pop() || 'jpg'}`; document.body.appendChild(a); a.click(); a.remove(); window.URL.revokeObjectURL(url); } catch (err) { showAlert("Ошибка скачивания", "Ошибка", "error"); } }
@@ -1273,6 +1316,8 @@ function App() {
   if (loading) return <div className="text-center mt-20 text-xl">Загрузка...</div>
   
   const filteredTemplates = activeFolder ? templates.filter(t => t.folder_id === activeFolder) : templates
+  const filteredMedia = activeMediaFolder ? mediaLib.filter(m => m.folder_id === activeMediaFolder) : mediaLib
+  const libSelectorMedia = libSelectFolder ? mediaLib.filter(m => m.folder_id === parseInt(libSelectFolder)) : mediaLib
   const filteredQueuePosts = queueSourceFilter === 'all' ? posts : posts.filter(p => p.source === queueSourceFilter)
 
   const MobileSidebar = () => (
@@ -1435,43 +1480,76 @@ function App() {
       )}
 
       {activeTab === 'media' && (
-        <div>
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-4">
-            <h2 className="text-2xl font-bold">Медиа-библиотека</h2>
-            <div className="relative w-full sm:w-auto">
-              <input type="file" onChange={handleUploadToLib} disabled={libUploading} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
-              <button className="w-full sm:w-auto bg-blue-600 text-white px-4 py-2 rounded shadow text-sm font-bold">{libUploading ? 'Загрузка...' : '+ Загрузить файл'}</button>
-            </div>
-          </div>
-          
-          <div className="mb-6 bg-emerald-50 p-4 rounded-lg border border-emerald-200">
-            <h3 className="text-sm font-bold text-emerald-800 mb-2">🎨 Сгенерировать картинку в библиотеку</h3>
-            <div className="flex flex-wrap gap-2 mb-2">
-              <select value={imageModel} onChange={e => setImageModel(e.target.value)} className="border rounded p-1 text-sm">{imageModels.map(m => <option key={m} value={m}>{m}</option>)}</select>
-              <select value={`${imageWidth}x${imageHeight}`} onChange={e => { const [w, h] = e.target.value.split('x').map(Number); setImageWidth(w); setImageHeight(h); }} className="border rounded p-1 text-sm">
-                <option value="1080x1080">Квадрат 1080×1080</option><option value="1080x1350">Портрет 1080×1350</option><option value="1920x1080">Альбом 1920×1080</option>
-              </select>
-            </div>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input placeholder="Промпт..." className="flex-grow p-2 border rounded text-sm" value={libImagePrompt} onChange={e => setLibImagePrompt(e.target.value)} disabled={libImageGenerating} />
-              <button onClick={handleGenerateLibraryImage} disabled={libImageGenerating} className="w-full sm:w-auto bg-emerald-600 text-white px-4 py-2 rounded text-sm disabled:opacity-50 whitespace-nowrap">{libImageGenerating ? 'Генерация...' : '🎨 Сгенерировать'}</button>
-            </div>
+        <div className="flex flex-col lg:flex-row gap-6">
+          <div className="w-full lg:w-1/4 bg-white p-4 rounded shadow h-fit">
+            <h2 className="text-lg font-bold mb-4">Папки</h2>
+            <ul className="mb-4 space-y-1">
+              <li><button onClick={() => setActiveMediaFolder(null)} className={`w-full text-left px-3 py-2 rounded ${activeMediaFolder === null ? 'bg-blue-100 font-bold text-blue-800' : 'hover:bg-gray-100'}`}>Все материалы</button></li>
+              {mediaFolders.map(f => (
+                <li key={f.id} className="flex justify-between items-center group">
+                  <button onClick={() => setActiveMediaFolder(f.id)} className={`flex-grow text-left px-3 py-2 rounded ${activeMediaFolder === f.id ? 'bg-blue-100 font-bold text-blue-800' : 'hover:bg-gray-100'}`}>📁 {f.name}</button>
+                  <button onClick={() => handleDeleteMediaFolder(f.id)} className="text-red-400 opacity-0 group-hover:opacity-100 px-2">✕</button>
+                </li>
+              ))}
+            </ul>
+            <form onSubmit={handleCreateMediaFolder} className="flex gap-1">
+              <input placeholder="Новая папка" className="border p-1 text-sm rounded w-full" value={newMediaFolderName} onChange={e => setNewMediaFolderName(e.target.value)} />
+              <button type="submit" className="bg-gray-200 px-3 rounded text-sm font-bold">+</button>
+            </form>
+            <p className="text-[11px] text-gray-400 mt-3 leading-snug">Выбери папку перед загрузкой — новые файлы попадут в неё. Переместить готовый файл можно списком под его названием.</p>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-            {mediaLib.map(m => (
-              <div key={m.id} className="bg-white rounded shadow overflow-hidden group relative flex flex-col h-48">
-                <div className="relative h-32 overflow-hidden">
-                  {m.type === 'video' ? <video src={getMediaUrl(m.key)} className="w-full h-full object-cover" controls /> : <img src={getMediaUrl(m.key)} className="w-full h-full object-cover" />}
-                  <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition z-10">
-                    <button onClick={() => handleDownload(m.key, m.type)} className="bg-blue-500 text-white w-6 h-6 flex items-center justify-center rounded">📥</button>
-                    <button onClick={() => handleDeleteFromLib(m.id)} className="bg-red-500 text-white w-6 h-6 flex items-center justify-center rounded">✕</button>
-                  </div>
-                </div>
-                <div className="px-2 py-1 text-[10px] text-gray-600 truncate leading-none" title={m.name || m.key}>{m.name || m.key}</div>
+          <div className="w-full lg:w-3/4">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-4">
+              <div>
+                <h2 className="text-2xl font-bold">{activeMediaFolder ? `📁 ${mediaFolders.find(f => f.id === activeMediaFolder)?.name || ''}` : 'Медиа-библиотека'}</h2>
+                <p className="text-xs text-gray-500 mt-1">{filteredMedia.length} {filteredMedia.length === 1 ? 'файл' : 'файлов'}{activeMediaFolder ? ' в этой папке' : ' всего'}</p>
               </div>
-            ))}
-            {mediaLib.length === 0 && <div className="col-span-full text-center py-10 text-gray-500">Библиотека пуста</div>}
+              <div className="relative w-full sm:w-auto">
+                <input type="file" onChange={handleUploadToLib} disabled={libUploading} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
+                <button className="w-full sm:w-auto bg-blue-600 text-white px-4 py-2 rounded shadow text-sm font-bold">{libUploading ? 'Загрузка...' : '+ Загрузить файл'}</button>
+              </div>
+            </div>
+
+            <div className="mb-6 bg-emerald-50 p-4 rounded-lg border border-emerald-200">
+              <h3 className="text-sm font-bold text-emerald-800 mb-2">🎨 Сгенерировать картинку в библиотеку</h3>
+              <div className="flex flex-wrap gap-2 mb-2">
+                <select value={imageModel} onChange={e => setImageModel(e.target.value)} className="border rounded p-1 text-sm">{imageModels.map(m => <option key={m} value={m}>{m}</option>)}</select>
+                <select value={`${imageWidth}x${imageHeight}`} onChange={e => { const [w, h] = e.target.value.split('x').map(Number); setImageWidth(w); setImageHeight(h); }} className="border rounded p-1 text-sm">
+                  <option value="1080x1080">Квадрат 1080×1080</option><option value="1080x1350">Портрет 1080×1350</option><option value="1920x1080">Альбом 1920×1080</option>
+                </select>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input placeholder="Промпт..." className="flex-grow p-2 border rounded text-sm" value={libImagePrompt} onChange={e => setLibImagePrompt(e.target.value)} disabled={libImageGenerating} />
+                <button onClick={handleGenerateLibraryImage} disabled={libImageGenerating} className="w-full sm:w-auto bg-emerald-600 text-white px-4 py-2 rounded text-sm disabled:opacity-50 whitespace-nowrap">{libImageGenerating ? 'Генерация...' : '🎨 Сгенерировать'}</button>
+              </div>
+              {activeMediaFolder && <p className="text-[11px] text-emerald-700 mt-2">Картинка сохранится в папку «{mediaFolders.find(f => f.id === activeMediaFolder)?.name}».</p>}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
+              {filteredMedia.map(m => (
+                <div key={m.id} className="bg-white rounded shadow overflow-hidden group relative flex flex-col h-56">
+                  <div className="relative h-32 overflow-hidden">
+                    {m.type === 'video' ? <video src={getMediaUrl(m.key)} className="w-full h-full object-cover" controls /> : <img src={getMediaUrl(m.key)} className="w-full h-full object-cover" />}
+                    <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition z-10">
+                      <button onClick={() => handleDownload(m.key, m.type)} className="bg-blue-500 text-white w-6 h-6 flex items-center justify-center rounded">📥</button>
+                      <button onClick={() => handleDeleteFromLib(m.id)} className="bg-red-500 text-white w-6 h-6 flex items-center justify-center rounded">✕</button>
+                    </div>
+                  </div>
+                  <div className="px-2 py-1 text-[10px] text-gray-600 truncate leading-none" title={m.name || m.key}>{m.name || m.key}</div>
+                  <select
+                    value={m.folder_id || ''}
+                    onChange={e => handleMoveMedia(m.id, e.target.value ? parseInt(e.target.value) : null)}
+                    className="mx-2 mb-2 mt-auto text-[10px] border rounded px-1 py-1 bg-gray-50 text-gray-600"
+                    title="Переместить в папку"
+                  >
+                    <option value="">📂 Без папки</option>
+                    {mediaFolders.map(f => <option key={f.id} value={f.id}>📁 {f.name}</option>)}
+                  </select>
+                </div>
+              ))}
+              {filteredMedia.length === 0 && <div className="col-span-full text-center py-10 text-gray-500">{activeMediaFolder ? 'В этой папке пока нет материалов' : 'Библиотека пуста'}</div>}
+            </div>
           </div>
         </div>
       )}
@@ -2361,8 +2439,17 @@ function App() {
 
       {/* ОСТАЛЬНЫЕ МОДАЛКИ */}
       <Modal isOpen={showLibSelector} onClose={() => setShowLibSelector(false)} title="Выбрать из библиотеки" maxWidth="max-w-4xl">
+        {mediaFolders.length > 0 && (
+          <div className="flex items-center gap-2 mb-4">
+            <span className="text-xs font-bold text-gray-500">Папка:</span>
+            <select value={libSelectFolder} onChange={e => setLibSelectFolder(e.target.value)} className="border rounded p-1.5 text-sm">
+              <option value="">Все папки</option>
+              {mediaFolders.map(f => <option key={f.id} value={f.id}>📁 {f.name}</option>)}
+            </select>
+          </div>
+        )}
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-          {mediaLib.map(m => (
+          {libSelectorMedia.map(m => (
             <div key={m.id} onClick={() => handleAttachFromLib(m.id)} className="cursor-pointer border rounded-xl overflow-hidden hover:ring-4 hover:ring-blue-100 transition-all group relative flex flex-col h-48 bg-gray-100">
               <div className="relative h-32 overflow-hidden">
                 {m.type === 'video' ? <video src={getMediaUrl(m.key)} className="w-full h-full object-cover" controls /> : <img src={getMediaUrl(m.key)} className="w-full h-full object-cover" />}
@@ -2373,7 +2460,7 @@ function App() {
               <div className="px-2 py-1 text-[10px] text-gray-600 truncate leading-none" title={m.name || m.key}>{m.name || m.key}</div>
             </div>
           ))}
-          {mediaLib.length === 0 && <div className="col-span-full text-center py-10 text-gray-500">Библиотека пуста</div>}
+          {libSelectorMedia.length === 0 && <div className="col-span-full text-center py-10 text-gray-500">{libSelectFolder ? 'В этой папке нет материалов' : 'Библиотека пуста'}</div>}
         </div>
       </Modal>
 
