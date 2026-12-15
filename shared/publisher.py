@@ -297,8 +297,7 @@ async def publish_post_to_channel(post_id: int, target_id: int | None = None) ->
                 if remaining_text:
                     text_parts = split_text_into_chunks(remaining_text, 4096)
                     for part in text_parts:
-                        reply_to_id = sent_messages[0].message_id if sent_messages else None
-                        sent_msg = await bot.send_message(chat_id=target.telegram_id, text=part, reply_to_message_id=reply_to_id)
+                        sent_msg = await bot.send_message(chat_id=target.telegram_id, text=part)
                         sent_messages.append(sent_msg)
 
             post.status = PostStatus.PUBLISHED
