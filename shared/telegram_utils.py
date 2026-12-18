@@ -35,7 +35,12 @@ def detect_media_type_from_telethon(message: Any) -> ExtractedMedia | None:
         MessageMediaPhoto,
     )
 
-    if message.photo:
+    # Важно: message.photo в Telethon возвращает не только настоящее фото,
+    # но и картинку веб-превью ссылки (MessageMediaWebPage). Из-за этого
+    # текстовые посты со ссылками сохранялись как фото и длинный текст резался
+    # под лимит подписи к медиа. Проверяем именно тип медиа сообщения.
+    media = message.media
+    if isinstance(media, MessageMediaPhoto) and media.photo:
         return ExtractedMedia(
             media_type=MediaType.PHOTO,
             file_id=None,
@@ -43,12 +48,11 @@ def detect_media_type_from_telethon(message: Any) -> ExtractedMedia | None:
             file_name=None,
             mime_type="image/jpeg",
             file_size=None,
-            width=getattr(message.photo, "w", None),
-            height=getattr(message.photo, "h", None),
+            width=getattr(media.photo, "w", None),
+            height=getattr(media.photo, "h", None),
             caption=message.message or None,
         )
 
-    media = message.media
     if isinstance(media, MessageMediaDocument) and media.document:
         doc = media.document
         mime = doc.mime_type or ""
