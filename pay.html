@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="ru" class="scroll-smooth">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Оплата — TG Forwarder</title>
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="theme-color" content="#0a0a0a">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&family=Fira+Code:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        body { background-color: #0a0a0a; color: #ffffff; font-family: 'Inter', sans-serif; }
+        .glass { background: rgba(255, 255, 255, 0.05); backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.1); }
+        .mono { font-family: 'Fira Code', monospace; }
+        .qr-box svg, .qr-box img { width: 100%; height: 100%; display: block; }
+    </style>
+</head>
+<body class="antialiased min-h-screen">
+    <nav class="w-full border-b border-white/10">
+        <div class="max-w-3xl mx-auto px-4 h-16 flex items-center justify-between">
+            <a href="index.html" class="flex items-center gap-2 text-white font-bold text-xl">
+                <span class="text-2xl">📨</span> TG Forwarder
+            </a>
+            <a href="index.html#pricing" class="text-sm text-gray-300 hover:text-white">Тарифы</a>
+        </div>
+    </nav>
+
+    <main class="max-w-3xl mx-auto px-4 py-8 sm:py-12">
+        <div id="app">
+            <div class="glass rounded-2xl p-6 sm:p-8 text-gray-300">Загрузка…</div>
+        </div>
+        <p class="text-center text-xs text-gray-500 mt-8">
+            Оплата принимается в USDT (BEP20) в сети BNB Smart Chain. Цены указаны в USD.
+        </p>
+    </main>
+
+    <script>
+        const qs = new URLSearchParams(location.search);
+        const API_BASE = (qs.get('api') || 'https://tg-forwarder.duckdns.org').replace(/\/$/, '');
+        const API_PARAM = qs.get('api') ? `&api=${encodeURIComponent(qs.get('api'))}` : '';
+        const app = document.getElementById('app');
+        let pollTimer = null;
+        let tickTimer = null;
+        let plansCache = null;
+        let currentInvoice = null;
+
+        const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        const parseUtc = (iso) => {
+            if (!iso) return null;
+            const d = new Date(/Z|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + 'Z');
+            return isNaN(d.getTime()) ? null : d;
+        };
+        const fmtMsk = (iso) => {
+            const d = parseUtc(iso);
+            if (!d) return '—';
+            return d.toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' МСК';
+        };
+        const fmtDateMsk = (iso) => {
+            const d = parseUtc(iso);
+            if (!d) return '—';
+            return d.toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' МСК';
+        };
+        const KIND_LABELS = { purchase: 'Покупка тарифа', renewal: 'Продление лицензии', ad_topup: 'Пополнение рекламного баланса' };
+        const STATUS_LABELS = { pending: 'Ожидает оплаты', manual: 'Ручная проверка', paid: 'Оплачен', expired: 'Истёк', rejected: 'Отклонён' };
+
+        async function api(path, options = {}) {
+            let res;
+            try {
+                res = await fetch(API_BASE + path, options);
+            } catch (e) {
+                throw new Error('Нет связи с сервером оплаты. Проверьте интернет и попробуйте ещё раз.');
+            }
+            let data = {};
+            try { data = await res.json(); } catch (e) {}
+            if (!res.ok) throw new Error(data.detail || `Ошибка сервера (${res.status})`);
+            return data;
+        }
+
+        function clearTimers() {
+            if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+            if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+        }
+
+        async function getPlans() {
+            if (!plansCache) plansCache = await api('/api/payments/plans');
+            return plansCache;
+        }
+
+        function copyToClipboard(text, btn) {
+            const done = () => {
+                if (!btn) return;
+                const old = btn.textContent;
+                btn.textContent = 'Скопировано ✓';
+                setTimeout(() => { btn.textContent = old; }, 1500);
+            };
+            if (navigator.clipboard && window.isSecureContext) {
+                navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+            } else fallbackCopy(text, done);
+        }
+        function fallbackCopy(text, done) {
+            const ta = document.createElement('textarea');
+            ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta); ta.select();
+            try { document.execCommand('copy'); done(); } catch (e) {}
+            document.body.removeChild(ta);
+        }
+        window.copyText = (text, btn) => copyToClipboard(text, btn);
+
+        function invoiceUrl(inv) {
+            return `pay.html?inv=${encodeURIComponent(inv.public_id)}&t=${encodeURIComponent(inv.access_token)}${API_PARAM}`;
+        }
+        function goInvoice(inv) {
+            clearTimers();
+            history.pushState({}, '', invoiceUrl(inv));
+            initInvoice(inv.public_id, inv.access_token);
+            window.scrollTo(0, 0);
+        }
+        function warningsHtml() {
+            return `
+            <div class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200 space-y-1.5">
+                <p class="font-bold text-amber-100">⚠️ Важно перед оплатой</p>
+                <p>Отправляйте <b>только USDT (BEP20)</b> в сети <b>BNB Smart Chain</b>. Переводы в других сетях или другими токенами не будут зачислены.</p>
+                <p>Отправьте <b>точную сумму</b> до последнего знака — она нужна для автоматического распознавания платежа.</p>
+                <p>Оплата <b>невозвратная</b>. Проверьте сеть и адрес перед отправкой.</p>
+            </div>`;
+        }
+
+        // ============ СЧЁТ ============
+        async function initInvoice(publicId, token) {
+            clearTimers();
+            app.innerHTML = `<div class="glass rounded-2xl p-6 sm:p-8 text-gray-300">Загружаем счёт…</div>`;
+            await refreshInvoice(publicId, token, true);
+        }
+
+        async function refreshInvoice(publicId, token, first = false) {
+            let data;
+            try {
+                const q = token ? `?t=${encodeURIComponent(token)}` : '';
+                data = await api(`/api/payments/invoices/${encodeURIComponent(publicId)}${q}`);
+            } catch (e) {
+                clearTimers();
+                app.innerHTML = `<div class="glass rounded-2xl p-6 sm:p-8">
+                    <h1 class="text-xl font-bold mb-2">Счёт не найден</h1>
+                    <p class="text-gray-400 mb-5">${esc(e.message)}</p>
+                    <a href="pay.html?x=1${API_PARAM}" class="inline-block bg-blue-600 hover:bg-blue-700 text-white px-5 py-3 rounded-xl font-bold">К тарифам</a>
+                </div>`;
+                return;
+            }
+            const inv = data.invoice;
+            currentInvoice = inv;
+            renderInvoice(inv);
+            clearTimers();
+            if (inv.status === 'pending' || inv.status === 'manual') {
+                pollTimer = setInterval(() => refreshInvoice(publicId, token), inv.status === 'pending' ? 5000 : 10000);
+            }
+            if (inv.status === 'pending') startCountdown(inv.expires_at, publicId, token);
+        }
+
+        function startCountdown(expiresAt, publicId, token) {
+            const el = document.getElementById('countdown');
+            const exp = parseUtc(expiresAt);
+            if (!el || !exp) return;
+            const update = () => {
+                const diff = Math.floor((exp.getTime() - Date.now()) / 1000);
+                const node = document.getElementById('countdown');
+                if (!node) return;
+                if (diff <= 0) {
+                    clearTimers();
+                    refreshInvoice(publicId, token);
+                    return;
+                }
+                const m = Math.floor(diff / 60), s = diff % 60;
+                node.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+            };
+            update();
+            tickTimer = setInterval(update, 1000);
+        }
+
+        function renderInvoice(inv) {
+            const title = esc(inv.product_title || 'Заказ');
+            const kindLabel = KIND_LABELS[inv.kind] || 'Оплата';
+            const statusLabel = STATUS_LABELS[inv.status] || inv.status;
+
+            if (inv.status === 'pending') {
+                const qr = inv.qr_svg ? `<div class="qr-box bg-white rounded-2xl p-3 w-48 h-48 mx-auto mb-4">${inv.qr_svg.startsWith('data:') ? `<img src="${inv.qr_svg}" alt="QR-код адреса">` : esc(inv.qr_svg)}</div>` : '';
+                app.innerHTML = `
+                <div class="glass rounded-2xl p-6 sm:p-8">
+                    <div class="flex items-center justify-between gap-3 mb-4">
+                        <span class="text-xs px-3 py-1 rounded-full bg-blue-500/20 text-blue-300">${esc(kindLabel)}</span>
+                        <span class="text-xs px-3 py-1 rounded-full bg-yellow-500/15 text-yellow-300">${esc(statusLabel)}</span>
+                    </div>
+                    <h1 class="text-2xl font-extrabold mb-1">${title}</h1>
+                    <p class="text-sm text-gray-400 mb-6">Счёт <span class="mono">${esc(inv.public_id)}</span></p>
+
+                    <div class="text-center mb-6">
+                        <div class="text-sm text-gray-400 mb-1">К оплате</div>
+                        <div class="text-4xl sm:text-5xl font-extrabold text-white">${esc(inv.amount_usdt)} <span class="text-2xl align-middle text-gray-300">USDT</span></div>
+                        <div class="text-sm text-gray-400 mt-1">${esc(inv.network_label || 'BNB Smart Chain (BEP20)')}</div>
+                    </div>
+
+                    ${qr}
+
+                    <div class="mb-5">
+                        <div class="text-sm text-gray-400 mb-2">Адрес для оплаты (BEP20 / BSC)</div>
+                        <div class="flex flex-col sm:flex-row gap-2">
+                            <code id="pay-address" class="mono flex-1 break-all bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm">${esc(inv.receiving_address)}</code>
+                            <button type="button" onclick="copyText(document.getElementById('pay-address').textContent, this)" class="shrink-0 bg-white/10 hover:bg-white/20 px-4 py-3 rounded-xl text-sm font-bold">Копировать</button>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-3 bg-white/5 border border-white/10 rounded-xl px-4 py-3 mb-5 text-sm">
+                        <span class="text-gray-300">Осталось оплатить</span>
+                        <span class="mono font-bold text-lg"><span id="countdown">—</span> <span class="text-xs text-gray-400 font-normal">до ${esc(fmtMsk(inv.expires_at))}</span></span>
+                    </div>
+
+                    ${warningsHtml()}
+
+                    <div class="mt-5 text-center text-sm text-gray-400" id="tg-block">
+                        <button type="button" id="tg-link" class="hidden w-full sm:w-auto bg-[#229ED9] hover:brightness-110 text-white px-5 py-3 rounded-xl font-bold">Открыть счёт в Telegram</button>
+                        <p class="text-xs text-gray-500 mt-2">После оплаты ключ появится на этой странице и придёт в Telegram, если открыть счёт в боте.</p>
+                    </div>
+                </div>`;
+                // Deep-link в бота для привязки Telegram и доставки ключа
+                getPlans().then((p) => {
+                    if (!p.bot_username) return;
+                    const btn = document.getElementById('tg-link');
+                    if (!btn) return;
+                    btn.classList.remove('hidden');
+                    const url = `https://t.me/${encodeURIComponent(p.bot_username)}?start=pay_${encodeURIComponent(inv.public_id)}`;
+                    btn.onclick = () => { window.location.href = url; };
+                }).catch(() => {});
+                return;
+            }
+
+            if (inv.status === 'paid') {
+                const isPurchase = inv.kind === 'purchase';
+                const isRenewal = inv.kind === 'renewal';
+                const isTopup = inv.kind === 'ad_topup';
+                let body = `
+                    <div class="flex items-center justify-between gap-3 mb-4">
+                        <span class="text-xs px-3 py-1 rounded-full bg-blue-500/20 text-blue-300">${esc(kindLabel)}</span>
+                        <span class="text-xs px-3 py-1 rounded-full bg-green-500/20 text-green-300">Оплачен</span>
+                    </div>
+                    <h1 class="text-2xl font-extrabold mb-1">✅ Оплата получена</h1>
+                    <p class="text-gray-300 mb-5">${title} · <b>${esc(inv.base_amount_usdt)} USDT</b> (BEP20)</p>`;
+                if (isPurchase) {
+                    if (inv.license_key) {
+                        body += `
+                        <div class="rounded-xl border border-blue-500/30 bg-blue-500/10 p-4 mb-4">
+                            <div class="text-sm text-blue-200 font-bold mb-2">🔑 Ваш лицензионный ключ</div>
+                            <code id="lic-key" class="mono block break-all bg-black/50 rounded-lg p-3 text-sm mb-3">${esc(inv.license_key)}</code>
+                            <button type="button" onclick="copyText(document.getElementById('lic-key').textContent, this)" class="bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded-lg text-sm font-bold">Копировать ключ</button>
+                            <p class="text-xs text-gray-300 mt-3">Вставьте в <code class="mono">.env</code> → <code class="mono">LICENSE_KEY</code> и перезапустите контейнеры.</p>
+                        </div>`;
+                    } else {
+                        body += `<div class="rounded-xl border border-white/10 bg-white/5 p-4 mb-4 text-sm text-gray-300">Ключ отправлен в Telegram. Если вы не привязали счёт к боту — откройте полную ссылку счёта из письма/сообщения.</div>`;
+                    }
+                    body += `<p class="text-sm text-gray-400">Тариф действует${inv.is_lifetime ? ' бессрочно' : ''}${inv.license_expires_at ? ': до <b>' + esc(fmtDateMsk(inv.license_expires_at)) + '</b>' : ''}. Сохраните ключ — он также отправлен в Telegram, если счёт открыт в боте.</p>`;
+                } else if (isRenewal) {
+                    body += `
+                    <div class="rounded-xl border border-green-500/30 bg-green-500/10 p-4 mb-4">
+                        <div class="text-sm text-green-200 font-bold mb-1">Лицензия продлена</div>
+                        <p class="text-sm text-gray-200">Тариф: <b>${esc((inv.license_plan || inv.plan || '').toUpperCase())}</b></p>
+                        <p class="text-sm text-gray-200">Действует${inv.license_is_lifetime ? ' бессрочно' : ' до: <b>' + esc(fmtDateMsk(inv.license_expires_at)) + '</b>'}</p>
+                    </div>
+                    <p class="text-sm text-gray-400 mb-2">Ключ <code class="mono">LICENSE_KEY</code> <b>не меняется</b> — оставьте прежний. Обновление срока подхватится автоматически (проверка раз в несколько часов) или после перезапуска контейнеров.</p>`;
+                } else if (isTopup) {
+                    body += `
+                    <div class="rounded-xl border border-green-500/30 bg-green-500/10 p-4 mb-4">
+                        <p class="text-sm text-gray-200">Зачислено на рекламный баланс: <b>$${esc(inv.topup_usdt || inv.base_amount_usdt)}</b></p>
+                        <p class="text-sm text-gray-200">Текущий баланс: <b>$${esc(inv.balance_usdt || '—')}</b></p>
+                        <p class="text-xs text-gray-400 mt-1">Баланс привязан к вашей лицензии.</p>
+                    </div>`;
+                }
+                if (inv.tx_hash) {
+                    body += `<p class="text-xs text-gray-500 break-all mt-4">Tx: <span class="mono">${esc(inv.tx_hash)}</span></p>`;
+                }
+                app.innerHTML = `<div class="glass rounded-2xl p-6 sm:p-8">${body}</div>`;
+                return;
+            }
+
+            if (inv.status === 'manual') {
+                app.innerHTML = `
+                <div class="glass rounded-2xl p-6 sm:p-8">
+                    <div class="text-xs px-3 py-1 rounded-full bg-orange-500/20 text-orange-300 inline-block mb-4">${esc(kindLabel)}</div>
+                    <h1 class="text-2xl font-extrabold mb-2">⏳ Платёж проверяется вручную</h1>
+                    <p class="text-gray-300 mb-2">${title} · ожидалось <b>${esc(inv.amount_usdt)} USDT</b></p>
+                    <p class="text-sm text-orange-200 mb-4">Причина: ${esc(inv.reason_label || 'требует проверки')}</p>
+                    <div class="rounded-xl border border-orange-500/30 bg-orange-500/10 p-4 text-sm text-orange-100">
+                        Мы уже видим перевод. Проверим его вручную и напишем вам в Telegram. Если счёт открыт в боте — сообщение придёт туда.
+                    </div>
+                    <p class="text-xs text-gray-500 mt-5">Счёт: <span class="mono">${esc(inv.public_id)}</span></p>
+                </div>`;
+                return;
+            }
+
+            if (inv.status === 'expired') {
+                app.innerHTML = `
+                <div class="glass rounded-2xl p-6 sm:p-8">
+                    <h1 class="text-2xl font-extrabold mb-2">⌛ Счёт истёк</h1>
+                    <p class="text-gray-300 mb-2">${title} · ${esc(inv.amount_usdt)} USDT</p>
+                    <p class="text-sm text-gray-400 mb-5">Счёт действовал до ${esc(fmtMsk(inv.expires_at))}. Если вы уже отправили перевод, он попадёт в ручную проверку.</p>
+                    <a href="pay.html?x=1${API_PARAM}" class="inline-block bg-blue-600 hover:bg-blue-700 text-white px-5 py-3 rounded-xl font-bold">Создать новый счёт</a>
+                </div>`;
+                return;
+            }
+
+            if (inv.status === 'rejected') {
+                app.innerHTML = `
+                <div class="glass rounded-2xl p-6 sm:p-8">
+                    <h1 class="text-2xl font-extrabold mb-2">❌ Платёж отклонён</h1>
+                    <p class="text-gray-300 mb-2">${title}</p>
+                    <p class="text-sm text-gray-400 mb-5">${esc(inv.reason_label || 'Платёж не подтверждён.')} Если это ошибка — напишите нам в Telegram.</p>
+                    <a href="pay.html?x=1${API_PARAM}" class="inline-block bg-white/10 hover:bg-white/20 text-white px-5 py-3 rounded-xl font-bold">К тарифам</a>
+                </div>`;
+                return;
+            }
+
+            app.innerHTML = `<div class="glass rounded-2xl p-6 sm:p-8"><h1 class="text-xl font-bold mb-2">Статус: ${esc(statusLabel)}</h1></div>`;
+        }
+
+        // ============ ПРОДЛЕНИЕ / ПОПОЛНЕНИЕ ============
+        async function initRenew(token) {
+            clearTimers();
+            app.innerHTML = `<div class="glass rounded-2xl p-6 sm:p-8 text-gray-300">Загружаем данные лицензии…</div>`;
+            let data;
+            try {
+                data = await api(`/api/payments/renewal/${encodeURIComponent(token)}`);
+            } catch (e) {
+                app.innerHTML = `<div class="glass rounded-2xl p-6 sm:p-8">
+                    <h1 class="text-xl font-bold mb-2">Ссылка недоступна</h1>
+                    <p class="text-gray-400 mb-5">${esc(e.message)}</p>
+                    <a href="index.html" class="inline-block bg-white/10 hover:bg-white/20 text-white px-5 py-3 rounded-xl font-bold">На главную</a>
+                </div>`;
+                return;
+            }
+            renderRenew(data, token);
+        }
+
+        function renderRenew(data, token) {
+            const lic = data.license || {};
+            const products = (data.products || []);
+            const planProducts = products.filter(p => p.kind === 'plan');
+            const topup = products.find(p => p.kind === 'ad_topup');
+            const enabled = !!data.enabled;
+            const expText = lic.is_lifetime ? 'бессрочная' : fmtDateMsk(lic.expires_at);
+
+            const cards = planProducts.map(p => `
+                <div class="glass rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center gap-4">
+                    <div class="flex-1">
+                        <div class="font-bold text-lg">${esc(p.title)}</div>
+                        <div class="text-sm text-gray-400">${esc(p.description || '')}</div>
+                    </div>
+                    <div class="text-right sm:w-40">
+                        <div class="text-xl font-extrabold mb-2">${esc(p.price_label)}</div>
+                        <button type="button" data-buy="${esc(p.code)}" ${enabled ? '' : 'disabled'} class="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-4 py-2.5 rounded-xl font-bold text-sm">Продлить</button>
+                    </div>
+                </div>`).join('');
+
+            app.innerHTML = `
+            <div class="glass rounded-2xl p-6 sm:p-8 mb-6">
+                <div class="text-xs px-3 py-1 rounded-full bg-purple-500/20 text-purple-300 inline-block mb-3">Ваша лицензия</div>
+                <h1 class="text-2xl font-extrabold mb-2">Тариф <span class="uppercase">${esc(lic.plan || '—')}</span></h1>
+                <p class="text-gray-300">Действует до: <b>${esc(expText)}</b></p>
+                ${lic.is_lifetime ? '<p class="text-sm text-green-300 mt-2">Pro Lifetime — продление не требуется. Доступно пополнение рекламного баланса.</p>' : ''}
+                ${enabled ? '' : '<div class="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">Онлайн-оплата временно недоступна. Напишите нам в Telegram — поможем продлить.</div>'}
+            </div>
+
+            ${!lic.is_lifetime ? `<h2 class="text-xl font-bold mb-3">Продлить лицензию</h2>
+            <div class="space-y-3 mb-8">${cards || '<p class="text-gray-400">Тарифы временно недоступны.</p>'}</div>` : ''}
+
+            ${topup ? `
+            <h2 class="text-xl font-bold mb-3">Пополнить рекламный баланс</h2>
+            <div class="glass rounded-2xl p-5 sm:p-6 mb-6">
+                <p class="text-sm text-gray-400 mb-3">${esc(topup.description || '')}. Минимальная сумма — $${esc(data.min_topup_usd || topup.min_amount_usdt || '5')}.</p>
+                <div class="flex flex-col sm:flex-row gap-3">
+                    <div class="flex-1">
+                        <label class="text-xs text-gray-400 block mb-1" for="topup-amount">Сумма, USDT</label>
+                        <input id="topup-amount" type="number" inputmode="decimal" min="${esc(data.min_topup_usd || topup.min_amount_usdt || '5')}" step="1" value="${esc(data.min_topup_usd || topup.min_amount_usdt || '5')}" class="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-white outline-none focus:border-blue-500">
+                    </div>
+                    <div class="sm:self-end">
+                        <button type="button" id="topup-btn" ${enabled ? '' : 'disabled'} class="w-full sm:w-auto bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-6 py-3 rounded-xl font-bold">Пополнить</button>
+                    </div>
+                </div>
+                <p class="text-xs text-gray-500 mt-3">Баланс привязан к вашей лицензии и зачисляется сразу после подтверждения перевода.</p>
+            </div>` : ''}
+
+            <div class="mb-6">${warningsHtml()}</div>
+            <div id="err" class="hidden rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-200 mb-4"></div>
+            <p class="text-xs text-gray-500">Ключ <code class="mono">LICENSE_KEY</code> при продлении не меняется.</p>`;
+
+            const showErr = (msg) => {
+                const el = document.getElementById('err');
+                if (!el) return;
+                el.textContent = msg;
+                el.classList.remove('hidden');
+                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            };
+
+            app.querySelectorAll('[data-buy]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const code = btn.dataset.buy;
+                    btn.disabled = true; const old = btn.textContent; btn.textContent = 'Создаём счёт…';
+                    try {
+                        const res = await api('/api/payments/invoices', {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ product_code: code, renewal_token: token }),
+                        });
+                        goInvoice(res.invoice);
+                    } catch (e) {
+                        showErr(e.message);
+                        btn.disabled = false; btn.textContent = old;
+                    }
+                });
+            });
+            const topupBtn = document.getElementById('topup-btn');
+            if (topupBtn && topup) {
+                topupBtn.addEventListener('click', async () => {
+                    const val = (document.getElementById('topup-amount') || {}).value;
+                    const min = parseFloat(data.min_topup_usd || topup.min_amount_usdt || '5');
+                    const num = parseFloat(String(val).replace(',', '.'));
+                    if (!isFinite(num) || num < min) return showErr(`Минимальная сумма пополнения — $${min}.`);
+                    topupBtn.disabled = true; const old = topupBtn.textContent; topupBtn.textContent = 'Создаём счёт…';
+                    try {
+                        const res = await api('/api/payments/invoices', {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ product_code: topup.code, amount_usdt: num, renewal_token: token }),
+                        });
+                        goInvoice(res.invoice);
+                    } catch (e) {
+                        showErr(e.message);
+                        topupBtn.disabled = false; topupBtn.textContent = old;
+                    }
+                });
+            }
+        }
+
+        // ============ ПОКУПКА С САЙТА ============
+        async function initPurchase(preselectCode) {
+            clearTimers();
+            let data;
+            try { data = await getPlans(); } catch (e) {
+                app.innerHTML = `<div class="glass rounded-2xl p-6 sm:p-8">
+                    <h1 class="text-xl font-bold mb-2">Оплата временно недоступна</h1>
+                    <p class="text-gray-400">${esc(e.message)}</p>
+                </div>`;
+                return;
+            }
+            const enabled = !!data.enabled;
+            const products = (data.products || []).filter(p => p.kind === 'plan');
+            const cards = products.map(p => `
+                <div class="glass rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center gap-4 ${preselectCode === p.code ? 'ring-2 ring-blue-500/60' : ''}">
+                    <div class="flex-1">
+                        <div class="font-extrabold text-lg">${esc(p.title)}</div>
+                        <div class="text-sm text-gray-400 mt-0.5">${esc(p.description || '')}</div>
+                    </div>
+                    <div class="text-right sm:w-44 shrink-0">
+                        <div class="text-xl font-extrabold mb-2">${esc(p.price_label)}</div>
+                        <button type="button" data-buy="${esc(p.code)}" ${enabled ? '' : 'disabled'} class="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-4 py-2.5 rounded-xl font-bold text-sm">Оплатить</button>
+                    </div>
+                </div>`).join('');
+
+            app.innerHTML = `
+            <div class="mb-6">
+                <h1 class="text-3xl sm:text-4xl font-extrabold mb-3">Оплата <span class="text-blue-400">онлайн</span></h1>
+                <p class="text-gray-400">Выберите тариф и оплатите в USDT (BEP20) в сети BNB Smart Chain. Ключ появится сразу после подтверждения перевода.</p>
+            </div>
+            ${enabled ? '' : '<div class="mb-5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">Онлайн-оплата временно недоступна. Напишите нам в Telegram — поможем с оплатой и выдачей ключа.</div>'}
+            <div id="err" class="hidden rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-200 mb-4"></div>
+            <div class="space-y-3">${cards || '<p class="text-gray-400">Тарифы временно недоступны.</p>'}</div>
+            <div class="mt-6">${warningsHtml()}</div>
+            <p class="text-xs text-gray-500 mt-5">Новая покупка не требует ввода ключа. Продление существующей лицензии и пополнение рекламного баланса — по ссылке из Telegram-бота. После оплаты ключ показывается на этой странице и отправляется в Telegram.</p>`;
+
+            const showErr = (msg) => {
+                const el = document.getElementById('err');
+                if (!el) return; el.textContent = msg; el.classList.remove('hidden');
+                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            };
+            app.querySelectorAll('[data-buy]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    btn.disabled = true; const old = btn.textContent; btn.textContent = 'Создаём счёт…';
+                    try {
+                        const res = await api('/api/payments/invoices', {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ product_code: btn.dataset.buy }),
+                        });
+                        goInvoice(res.invoice);
+                    } catch (e) {
+                        showErr(e.message);
+                        btn.disabled = false; btn.textContent = old;
+                    }
+                });
+            });
+        }
+
+        window.addEventListener('popstate', () => location.reload());
+
+        (async function start() {
+            const inv = qs.get('inv');
+            const renew = qs.get('renew');
+            if (inv) return initInvoice(inv, qs.get('t') || '');
+            if (renew) return initRenew(renew);
+            return initPurchase(qs.get('buy') || '');
+        })();
+    </script>
+</body>
+</html>
